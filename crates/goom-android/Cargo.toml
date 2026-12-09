@@ -1,0 +1,14 @@
+[package]
+name = "goom-android"
+version = "0.1.0"
+edition = "2021"
+description = "Android NDK and JNI bindings for Goom visualizer"
+license = "GPL-2.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+goom-core = { path = "../goom-core" }
+jni = "0.21"
+

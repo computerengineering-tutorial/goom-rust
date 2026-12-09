@@ -1,0 +1,20 @@
+[package]
+name = "goom-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop hardware-accelerated runner for Goom visualizer"
+license = "GPL-2.0-or-later"
+
+[features]
+default = []
+live-audio = ["dep:cpal", "dep:crossbeam-channel"]
+
+[dependencies]
+goom-core = { path = "../goom-core" }
+pixels = "0.17"
+winit = "0.29"
+cpal = { version = "0.15", optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
+symphonia = { version = "0.5", features = ["all"] }
+rfd = "0.15"
+

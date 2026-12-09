@@ -1,0 +1,19 @@
+[package]
+name = "goom-core"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance, lightweight audio analysis and visualization core ported from Goom 2k4"
+license = "GPL-2.0-or-later"
+
+[features]
+default = ["fft"]
+fft = ["dep:realfft", "dep:rustfft"]
+
+[dependencies]
+realfft = { version = "3.5", optional = true }
+rustfft = { version = "6.4", optional = true }
+
+[dev-dependencies]
+symphonia = { version = "0.5", features = ["all"] }
+
+

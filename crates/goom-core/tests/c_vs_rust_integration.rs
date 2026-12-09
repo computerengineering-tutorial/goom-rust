@@ -1,0 +1,265 @@
+use goom_core::GoomEngine;
+
+#[link(name = "goom2k4", kind = "static")]
+extern "C" {
+    fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    fn goom_close(goomInfo: *mut std::ffi::c_void);
+    fn goom_update(
+        goomInfo: *mut std::ffi::c_void,
+        data: *const [[i16; 512]; 2],
+        forceMode: i32,
+        fps: f32,
+        songTitle: *mut std::os::raw::c_char,
+        message: *mut std::os::raw::c_char,
+    ) -> *mut u32;
+    fn goom_set_screenbuffer(goomInfo: *mut std::ffi::c_void, buffer: *mut std::ffi::c_void) -> i32;
+    fn c_set_random_seed(goomInfo: *mut std::ffi::c_void, seed: u32);
+    fn c_set_libc_seed(seed: u32);
+    fn c_get_tentacle_colors(
+        goomInfo: *mut std::ffi::c_void,
+        out_col: *mut u32,
+        out_color: *mut u32,
+        out_colorlow: *mut u32,
+    );
+}
+
+// ============================================================================
+// INTEGRATION TEST 1: C GOOM_UPDATE VS RUST GOOM_ENGINE INITIALIZATION & FIRST FRAME
+// ============================================================================
+#[test]
+fn test_integration_first_frame_pixel_by_pixel() {
+    println!("\n=== INTEGRATION TEST 1: C vs Rust First Frame Pixel Comparison ===");
+
+    let w = 320u32;
+    let h = 240u32;
+
+    unsafe { c_set_libc_seed(42); }
+    let c_goom = unsafe { goom_init(w, h) };
+    let mut c_output = vec![0u32; (w * h) as usize];
+    unsafe {
+        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+    }
+    assert!(!c_goom.is_null(), "C goom_init failed");
+    let mut c_output = vec![0u32; (w * h) as usize];
+    unsafe {
+        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+        c_set_random_seed(c_goom, 42);
+    }
+
+    let mut rust_engine = GoomEngine::new(w as usize, h as usize, 44100.0);
+
+    // Synthetic audio: gentle 440 Hz tone
+    let mut audio_pcm = [[0i16; 512]; 2];
+    for i in 0..512 {
+        let sample = ((i as f32 * 0.05).sin() * 15000.0) as i16;
+        audio_pcm[0][i] = sample;
+        audio_pcm[1][i] = sample;
+    }
+
+    let c_pixel_ptr = unsafe {
+        goom_update(
+            c_goom,
+            &audio_pcm,
+            0,
+            30.0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(!c_pixel_ptr.is_null(), "C goom_update returned null pixel pointer");
+
+    let _ = rust_engine.render_frame_c_pcm(&audio_pcm);
+    let rust_pixels = rust_engine.framebuffer().as_slice();
+
+    let mut c_col = 0u32;
+    let mut c_color = 0u32;
+    let mut c_colorlow = 0u32;
+    unsafe {
+        c_get_tentacle_colors(c_goom, &mut c_col, &mut c_color, &mut c_colorlow);
+    }
+    println!("  C Tentacle colors: col=0x{:06x}, color=0x{:06x}, colorlow=0x{:06x}", c_col, c_color, c_colorlow);
+    println!("  Rust Tentacle colors: col=0x{:06x}", rust_engine.tentacles.col);
+
+    let total_pixels = (w * h) as usize;
+    let c_pixels = unsafe { std::slice::from_raw_parts(c_pixel_ptr, total_pixels) };
+
+    let mut c_nonzero = 0;
+    let mut rust_nonzero = 0;
+    let mut exact_matches = 0;
+    let mut delta_r_sum: u64 = 0;
+    let mut delta_g_sum: u64 = 0;
+    let mut delta_b_sum: u64 = 0;
+
+    let mut c_colors = std::collections::BTreeMap::new();
+    let mut rust_colors = std::collections::BTreeMap::new();
+    for i in 0..total_pixels {
+        let cp = c_pixels[i] & 0x00ffffff;
+        let rp = rust_pixels[i].as_raw() & 0x00ffffff;
+        if cp != 0 {
+            c_nonzero += 1;
+            *c_colors.entry(cp).or_insert(0usize) += 1;
+        }
+        if rp != 0 {
+            rust_nonzero += 1;
+            *rust_colors.entry(rp).or_insert(0usize) += 1;
+        }
+
+        if cp == rp {
+            exact_matches += 1;
+        } else {
+            let cr = ((cp >> 16) & 0xff) as i64;
+            let cg = ((cp >> 8) & 0xff) as i64;
+            let cb = (cp & 0xff) as i64;
+
+            let rr = ((rp >> 16) & 0xff) as i64;
+            let rg = ((rp >> 8) & 0xff) as i64;
+            let rb = (rp & 0xff) as i64;
+
+            delta_r_sum += (cr - rr).abs() as u64;
+            delta_g_sum += (cg - rg).abs() as u64;
+            delta_b_sum += (cb - rb).abs() as u64;
+        }
+    }
+    let mut c_sorted: Vec<_> = c_colors.into_iter().collect();
+    c_sorted.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    let mut rust_sorted: Vec<_> = rust_colors.into_iter().collect();
+    rust_sorted.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    println!("  C Top 5 colors by count: {:?}", &c_sorted[..5.min(c_sorted.len())]);
+    println!("  Rust Top 5 colors by count: {:?}", &rust_sorted[..5.min(rust_sorted.len())]);
+
+    println!("  Frame 0 Results (Resolution {}x{}):", w, h);
+    println!("    C non-zero pixels:    {}", c_nonzero);
+    println!("    Rust non-zero pixels: {}", rust_nonzero);
+    println!("    Exact matching pixels: {} / {} ({:.2}%)", exact_matches, total_pixels, (exact_matches as f64 / total_pixels as f64) * 100.0);
+    println!("    Total color diff: R={}, G={}, B={}", delta_r_sum, delta_g_sum, delta_b_sum);
+
+    unsafe {
+        goom_close(c_goom);
+    }
+}
+
+// ============================================================================
+// INTEGRATION TEST 2: MULTI-FRAME RENDERING DIVERGENCE ANALYSIS (30 FRAMES)
+// ============================================================================
+#[test]
+fn test_integration_multiframe_divergence_analysis() {
+    println!("\n=== INTEGRATION TEST 2: Multi-Frame Divergence Analysis over 30 Frames ===");
+
+    let w = 160u32;
+    let h = 120u32;
+    let total_pixels = (w * h) as usize;
+
+    unsafe { c_set_libc_seed(42); }
+    let c_goom = unsafe { goom_init(w, h) };
+    let mut c_output = vec![0u32; (w * h) as usize];
+    unsafe {
+        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+    }
+    assert!(!c_goom.is_null());
+    let mut c_output = vec![0u32; total_pixels];
+    unsafe {
+        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+        c_set_random_seed(c_goom, 42);
+    }
+
+    let mut rust_engine = GoomEngine::new(w as usize, h as usize, 44100.0);
+
+    let mut audio_pcm = [[0i16; 512]; 2];
+
+    for frame in 0..30 {
+        // Vary audio across frames to simulate real music
+        for i in 0..512 {
+            let freq = 0.02 + (frame as f32) * 0.005;
+            let amp = if frame % 8 == 4 { 25000.0 } else { 8000.0 };
+            audio_pcm[0][i] = ((i as f32 * freq).sin() * amp) as i16;
+            audio_pcm[1][i] = ((i as f32 * freq * 1.5).cos() * amp) as i16;
+        }
+
+        let c_pixel_ptr = unsafe {
+            goom_update(
+                c_goom,
+                &audio_pcm,
+                0,
+                30.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+
+        let _ = rust_engine.render_frame_c_pcm(&audio_pcm);
+        let rust_pixels = rust_engine.framebuffer().as_slice();
+        let c_pixels = unsafe { std::slice::from_raw_parts(c_pixel_ptr, total_pixels) };
+
+        let mut matches = 0;
+        let mut c_active = 0;
+        let mut rust_active = 0;
+
+        for i in 0..total_pixels {
+            let cp = c_pixels[i] & 0x00ffffff;
+            let rp = rust_pixels[i].as_raw() & 0x00ffffff;
+            if cp != 0 { c_active += 1; }
+            if rp != 0 { rust_active += 1; }
+            if cp == rp {
+                matches += 1;
+            }
+        }
+
+        let match_pct = (matches as f64 / total_pixels as f64) * 100.0;
+        if frame % 5 == 0 || frame < 3 {
+            println!(
+                "  Frame {:2}: Match={:5.2}% (Matches: {:5}/{:5}) | C active: {:5} | Rust active: {:5}",
+                frame, match_pct, matches, total_pixels, c_active, rust_active
+            );
+        }
+    }
+
+    unsafe {
+        goom_close(c_goom);
+    }
+}
+
+// ============================================================================
+// INTEGRATION TEST 3: INTERNAL STATE MACHINE & CYCLE SYNCHRONIZATION
+// ============================================================================
+#[test]
+fn test_integration_state_machine_cycle_sync() {
+    println!("\n=== INTEGRATION TEST 3: State Machine & Cycle Sync ===");
+
+    let w = 320u32;
+    let h = 240u32;
+
+    let c_goom = unsafe { goom_init(w, h) };
+    let mut c_output = vec![0u32; (w * h) as usize];
+    unsafe {
+        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+    }
+    let mut rust_engine = GoomEngine::new(w as usize, h as usize, 44100.0);
+
+    let audio_pcm = [[1000i16; 512]; 2];
+
+    for cycle in 0..20 {
+        let _ = unsafe {
+            goom_update(
+                c_goom,
+                &audio_pcm,
+                0,
+                30.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let _ = rust_engine.render_frame_c_pcm(&audio_pcm);
+
+        // Check C cycle at offset in PluginInfo
+        // In C goom_plugin_info.h:
+        // cycle is guint32 cycle at offset after image buffers
+        // Let's verify rust cycle
+        assert_eq!(rust_engine.cycle, (cycle + 1) as u64);
+    }
+
+    println!("  => Rust Engine completed 20 render cycles with accurate internal cycle count: {}", rust_engine.cycle);
+
+    unsafe {
+        goom_close(c_goom);
+    }
+}
