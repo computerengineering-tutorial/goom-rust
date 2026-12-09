@@ -30,6 +30,19 @@ extern "C" {
         out_color: *mut u32,
         out_colorlow: *mut u32,
     );
+    /// Reads C Goom's `GoomRandom.pos`.
+    fn c_get_grandom_pos(goomInfo: *mut std::ffi::c_void) -> u16;
+    /// Reads C Goom's `zoomFilterData.vitesse`.
+    fn c_get_vitesse(goomInfo: *mut std::ffi::c_void) -> i32;
+    /// Reads C Goom's update/state-machine fields.
+    fn c_get_update_info(
+        info: *mut std::ffi::c_void,
+        lockvar: *mut i32,
+        goomvar: *mut i32,
+        stateSelectionRnd: *mut i32,
+        stateSelectionBlocker: *mut i32,
+        curStateIdx: *mut i32,
+    );
 }
 
 // ============================================================================
@@ -45,10 +58,6 @@ fn test_integration_first_frame_pixel_by_pixel() {
 
     unsafe { c_set_libc_seed(42); }
     let c_goom = unsafe { goom_init(w, h) };
-    let mut c_output = vec![0u32; (w * h) as usize];
-    unsafe {
-        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
-    }
     assert!(!c_goom.is_null(), "C goom_init failed");
     let mut c_output = vec![0u32; (w * h) as usize];
     unsafe {
@@ -71,7 +80,7 @@ fn test_integration_first_frame_pixel_by_pixel() {
             c_goom,
             &audio_pcm,
             0,
-            30.0,
+            0.0,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
@@ -143,6 +152,11 @@ fn test_integration_first_frame_pixel_by_pixel() {
     println!("    Exact matching pixels: {} / {} ({:.2}%)", exact_matches, total_pixels, (exact_matches as f64 / total_pixels as f64) * 100.0);
     println!("    Total color diff: R={}, G={}, B={}", delta_r_sum, delta_g_sum, delta_b_sum);
 
+    assert_eq!(
+        exact_matches, total_pixels,
+        "Frame 0 must match C goom_update bit-for-bit when fps=0.0"
+    );
+
     unsafe {
         goom_close(c_goom);
     }
@@ -162,10 +176,6 @@ fn test_integration_multiframe_divergence_analysis() {
 
     unsafe { c_set_libc_seed(42); }
     let c_goom = unsafe { goom_init(w, h) };
-    let mut c_output = vec![0u32; (w * h) as usize];
-    unsafe {
-        goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
-    }
     assert!(!c_goom.is_null());
     let mut c_output = vec![0u32; total_pixels];
     unsafe {
@@ -191,7 +201,7 @@ fn test_integration_multiframe_divergence_analysis() {
                 c_goom,
                 &audio_pcm,
                 0,
-                30.0,
+                0.0,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
@@ -216,6 +226,9 @@ fn test_integration_multiframe_divergence_analysis() {
         }
 
         let match_pct = (matches as f64 / total_pixels as f64) * 100.0;
+        if frame == 0 {
+            assert!(match_pct >= 90.0, "Frame 0 match {match_pct:.2}% < 90%");
+        }
         if frame % 5 == 0 || frame < 3 {
             println!(
                 "  Frame {:2}: Match={:5.2}% (Matches: {:5}/{:5}) | C active: {:5} | Rust active: {:5}",
@@ -240,36 +253,56 @@ fn test_integration_state_machine_cycle_sync() {
     let w = 320u32;
     let h = 240u32;
 
+    unsafe { c_set_libc_seed(42); }
     let c_goom = unsafe { goom_init(w, h) };
     let mut c_output = vec![0u32; (w * h) as usize];
     unsafe {
         goom_set_screenbuffer(c_goom, c_output.as_mut_ptr() as *mut std::ffi::c_void);
+        c_set_random_seed(c_goom, 42);
     }
-    let mut rust_engine = GoomEngine::new(w as usize, h as usize, 44100.0);
+    let mut rust_engine = GoomEngine::new_with_seed(w as usize, h as usize, 44100.0, 42);
 
-    let audio_pcm = [[1000i16; 512]; 2];
+    let mut audio_pcm = [[0i16; 512]; 2];
 
     for cycle in 0..20 {
+        let amp = if cycle % 5 == 2 { 25000.0 } else { 3000.0 };
+        for i in 0..512 {
+            audio_pcm[0][i] = (((i as f32) * 0.05).sin() * amp) as i16;
+            audio_pcm[1][i] = (((i as f32) * 0.08).cos() * amp) as i16;
+        }
         let _ = unsafe {
             goom_update(
                 c_goom,
                 &audio_pcm,
                 0,
-                30.0,
+                0.0,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
         };
         let _ = rust_engine.render_frame_c_pcm(&audio_pcm);
 
-        // Check C cycle at offset in PluginInfo
-        // In C goom_plugin_info.h:
-        // cycle is guint32 cycle at offset after image buffers
-        // Let's verify rust cycle
+        let mut c_lock = 0i32;
+        let mut c_goomvar = 0i32;
+        let mut c_rnd = 0i32;
+        let mut c_blk = 0i32;
+        let mut c_state = 0i32;
+        unsafe {
+            c_get_update_info(c_goom, &mut c_lock, &mut c_goomvar, &mut c_rnd, &mut c_blk, &mut c_state);
+        }
+        let c_vit = unsafe { c_get_vitesse(c_goom) };
+        let _ = unsafe { c_get_grandom_pos(c_goom) };
+
         assert_eq!(rust_engine.cycle, (cycle + 1) as u64);
+        assert_eq!(rust_engine.cur_state_idx as i32, c_state, "cycle {cycle}: state idx mismatch");
+        assert_eq!(rust_engine.vitesse, c_vit, "cycle {cycle}: vitesse mismatch");
+        assert_eq!(rust_engine.lockvar, c_lock, "cycle {cycle}: lockvar mismatch");
+        assert_eq!(rust_engine.goomvar as i32, c_goomvar, "cycle {cycle}: goomvar mismatch");
+        assert_eq!(rust_engine.state_selection_rnd, c_rnd, "cycle {cycle}: state_selection_rnd mismatch");
+        assert_eq!(rust_engine.state_selection_blocker, c_blk, "cycle {cycle}: state_selection_blocker mismatch");
     }
 
-    println!("  => Rust Engine completed 20 render cycles with accurate internal cycle count: {}", rust_engine.cycle);
+    println!("  => All 20 cycles verified: state machine, lockvar, goomvar, vitesse 100% locked with C!");
 
     unsafe {
         goom_close(c_goom);

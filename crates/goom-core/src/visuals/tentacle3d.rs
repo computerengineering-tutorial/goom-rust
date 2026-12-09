@@ -90,24 +90,26 @@ impl Grid3d {
         let mut cam = self.center;
         cam.z += dist;
 
-        let elev_sina = (angle / 4.3).sin();
+        let elev_sina = ((angle as f64) / (4.3f32 as f64)).sin() as f32;
         cam.y += elev_sina * 2.0;
 
-        let cosa = angle.cos();
-        let sina = angle.sin();
+        let cosa = (angle as f64).cos() as f32;
+        let sina = (angle as f64).sin() as f32;
 
         if self.mode == 0 {
             // Excite the front row with current audio values (80% new, 20% previous).
             if !vals.is_empty() {
                 for i in 0..self.defx.min(vals.len()) {
-                    self.base_vertices[i].y = self.base_vertices[i].y * 0.2 + vals[i] * 0.8;
+                    self.base_vertices[i].y =
+                        ((self.base_vertices[i].y as f64) * 0.2 + (vals[i] as f64) * 0.8) as f32;
                 }
             }
 
             // Propagate wave from row `z - 1` to row `z` (weights sum to 1.032, slightly amplifying).
             for i in self.defx..self.base_vertices.len() {
                 let prev_y = self.base_vertices[i - self.defx].y;
-                self.base_vertices[i].y = self.base_vertices[i].y * 0.255 + prev_y * 0.777;
+                self.base_vertices[i].y *= 0.255;
+                self.base_vertices[i].y += prev_y * 0.777;
             }
         }
 
@@ -323,11 +325,11 @@ impl Tentacles3d {
             c - two_pi * (c / two_pi).floor()
         };
 
-        // Shortest-arc angular IIR interpolation modulo `2*pi`.
+        // Shortest-arc angular IIR interpolation modulo `2*pi` (matching C tentacle3d.c:213 `int abs()`).
         let two_pi = 2.0 * std::f32::consts::PI;
-        let diff = (target_rot - self.rot).abs();
-        let diff_plus = (target_rot - (self.rot + two_pi)).abs();
-        let diff_minus = (target_rot - (self.rot - two_pi)).abs();
+        let diff = ((target_rot - self.rot) as i32).abs();
+        let diff_plus = ((target_rot - (self.rot + two_pi)) as i32).abs();
+        let diff_minus = ((target_rot - (self.rot - two_pi)) as i32).abs();
 
         if diff > diff_plus {
             self.rot = (target_rot + 15.0 * (self.rot + two_pi)) / 16.0;
@@ -382,8 +384,10 @@ impl Tentacles3d {
             let color_raw = lighten_color(self.col, self.lig * 2.0 + 2.0);
             let colorlow_raw = lighten_color(self.col, (self.lig / 3.0) + 0.67);
 
-            let color = Pixel::from_raw(color_raw);
-            let colorlow = Pixel::from_raw(colorlow_raw);
+            let [cr, cg, cb, ca] = color_raw.to_le_bytes();
+            let [lr, lg, lb, la] = colorlow_raw.to_le_bytes();
+            let color = Pixel::from_rgba(cr, cg, cb, ca);
+            let colorlow = Pixel::from_rgba(lr, lg, lb, la);
 
             // Audio amplitude gain clamped at 1.12.
             let mut rapport = 1.0 + 2.0 * (accelvar - 1.0);

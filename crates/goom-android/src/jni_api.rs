@@ -23,6 +23,9 @@ pub unsafe extern "C" fn Java_org_goom_GoomEngine_nativeCreate(
     height: jint,
     sample_rate: f32,
 ) -> jlong {
+    if width <= 0 || height <= 0 {
+        return 0;
+    }
     let engine = Box::new(GoomEngine::new(
         width as usize,
         height as usize,
@@ -66,6 +69,9 @@ pub unsafe extern "C" fn Java_org_goom_GoomEngine_nativeResize(
     width: jint,
     height: jint,
 ) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
     if let Some(engine) = (handle as *mut GoomEngine).as_mut() {
         engine.resize(width as usize, height as usize);
     }
@@ -93,6 +99,9 @@ pub unsafe extern "C" fn Java_org_goom_GoomEngine_nativeRenderDirect(
     channels: jint,
     pixel_direct_buffer: JByteBuffer,
 ) {
+    if channels <= 0 {
+        return;
+    }
     if let Some(engine) = (handle as *mut GoomEngine).as_mut() {
         let audio_ptr = env.get_direct_buffer_address(&audio_direct_buffer);
         let audio_capacity = env.get_direct_buffer_capacity(&audio_direct_buffer);
@@ -102,11 +111,19 @@ pub unsafe extern "C" fn Java_org_goom_GoomEngine_nativeRenderDirect(
         if let (Ok(audio_p), Ok(audio_cap), Ok(pix_p), Ok(pix_cap)) =
             (audio_ptr, audio_capacity, pixel_ptr, pixel_capacity)
         {
-            // Direct ByteBuffer capacity is in bytes; convert to f32 sample count.
+            // Direct ByteBuffer capacity is in bytes; handle both aligned and unaligned bases safely.
             let sample_count = audio_cap / std::mem::size_of::<f32>();
-            let samples = std::slice::from_raw_parts(audio_p as *const f32, sample_count);
-
-            let fb = engine.render_frame_f32(samples, channels as usize);
+            let fb = if (audio_p as usize) % std::mem::align_of::<f32>() == 0 {
+                let samples = std::slice::from_raw_parts(audio_p as *const f32, sample_count);
+                engine.render_frame_f32(samples, channels as usize)
+            } else {
+                let raw_bytes = std::slice::from_raw_parts(audio_p, sample_count * 4);
+                let aligned: Vec<f32> = raw_bytes
+                    .chunks_exact(4)
+                    .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                engine.render_frame_f32(&aligned, channels as usize)
+            };
             let fb_bytes = fb.as_raw_bytes();
 
             // Clamp copy length to destination buffer capacity to avoid out-of-bounds writes.

@@ -102,8 +102,12 @@ fn test_lines_audio_reaction() {
         *v = (i as f32 * 0.1).sin();
     }
 
-    lines_silent.update_and_render(&mut fb_silent, &silence, &metrics);
-    lines_loud.update_and_render(&mut fb_loud, &wave, &metrics);
+    for _ in 0..5 {
+        fb_silent.clear(Pixel::BLACK);
+        fb_loud.clear(Pixel::BLACK);
+        lines_silent.update_and_render(&mut fb_silent, &silence, &metrics);
+        lines_loud.update_and_render(&mut fb_loud, &wave, &metrics);
+    }
 
     // Count non-black pixels in both
     let non_black_silent = fb_silent

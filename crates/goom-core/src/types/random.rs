@@ -8,9 +8,10 @@
 
 /// Authentic Goom 2k4 Random Number Generator (`goom_tools.h` / `goom_tools.c`).
 ///
-/// Pre-generates 65,536 integers into a heap-allocated table using C's `goom_random_init`
-/// (on native targets) or a 32-bit LCG fallback (on `wasm32`), and iterates through the
-/// table using an advancing 16-bit wrapping index `pos`.
+/// Pre-generates 65,536 integers into a heap-allocated table using [`GlibcRandom`]
+/// (matching C's `goom_random_init` which calls GNU libc `srand(seed)` and `rand() / 127`
+/// identically on every platform without needing the C library at link time), and iterates
+/// through the table using an advancing 16-bit wrapping index `pos`.
 #[derive(Clone)]
 pub struct GoomRandom {
     /// Precomputed ring buffer of 65,536 pseudo-random `i32` values.
@@ -21,47 +22,25 @@ pub struct GoomRandom {
     pub trace: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[link(name = "goom2k4", kind = "static")]
-extern "C" {
-    /// Allocates and initializes a C `GoomRandom` struct (whose first field is the `i32[65536]`
-    /// `array`) seeded with `i`.
-    fn goom_random_init(i: i32) -> *mut std::ffi::c_void;
-    /// Frees the C `GoomRandom` struct allocated by [`goom_random_init`].
-    fn goom_random_free(grandom: *mut std::ffi::c_void);
-}
-
 impl GoomRandom {
-    /// Initialize `GoomRandom` with a seed, matching C `goom_random_init`.
+    /// Initialize `GoomRandom` with a seed, matching C `goom_random_init` bit-for-bit
+    /// across all platforms (Linux, WASM, Android, Windows, macOS, ARM/ARM64).
     ///
-    /// On native targets, delegates to the static `goom2k4` C library to guarantee exact
-    /// table parity, copies the 65,536 `i32` entries into Rust memory, and frees the C struct.
-    /// On `wasm32`, populates the table using a standard 32-bit LCG (`1103515245 * s + 12345`).
-    /// Starts with `pos = 1` (so the first call increments `pos` to `2` before reading).
+    /// Uses [`GlibcRandom`] (`srand(seed)` + `rand() / 127`) filling indices `1, 2, ..., 65535, 0`
+    /// in the exact wrapping `u16` order of C `goom_random_update_array`, and leaves `pos = 1`
+    /// (so the first call increments `pos` to `2` before reading).
     pub fn new(seed: i32) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let gr = unsafe { goom_random_init(seed) };
-            assert!(!gr.is_null(), "goom_random_init returned null");
-            let mut array = Box::new([0i32; 65536]);
-            unsafe {
-                // `GoomRandom` in C has `gint32 array[65536]` as its first struct member,
-                // so `gr` points directly to the start of the 65,536-element array.
-                let src_array = gr as *const i32;
-                std::ptr::copy_nonoverlapping(src_array, array.as_mut_ptr(), 65536);
-                goom_random_free(gr);
-            }
-            Self { array, pos: 1, trace: false }
+        let mut rng = GlibcRandom::new(seed as u32);
+        let mut array = Box::new([0i32; 65536]);
+        let mut pos: u16 = 1;
+        for _ in 0..65536 {
+            array[pos as usize] = rng.random() / 127;
+            pos = pos.wrapping_add(1);
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut array = Box::new([0i32; 65536]);
-            let mut s = (seed as u64) & 0xffffffff;
-            for i in 0..65536 {
-                s = s.wrapping_mul(1103515245).wrapping_add(12345);
-                array[i] = ((s >> 16) & 0x7fff) as i32;
-            }
-            Self { array, pos: 1, trace: false }
+        Self {
+            array,
+            pos: 1,
+            trace: false,
         }
     }
 
@@ -114,12 +93,24 @@ pub struct GlibcRandom {
 impl GlibcRandom {
     /// Construct a new `GlibcRandom` seeded with `seed` (matching GNU libc `srandom(seed)`).
     pub fn new(seed: u32) -> Self {
+        // GNU libc `__srandom_r` converts `unsigned int seed` to signed `int32_t word`,
+        // silently promotes `0` to `1`, and populates `state[1..31]` via Schrage's
+        // Park-Miller method (`7^5 = 16807, M = 2^31 - 1`) in signed `i64` arithmetic.
+        let mut word = if (seed as i32) == 0 {
+            1i64
+        } else {
+            (seed as i32) as i64
+        };
         let mut state = [0u32; 31];
-        state[0] = seed;
-        // Populate state using Park-Miller minimal standard LCG: 7^5 = 16807, M = 2^31 - 1.
+        state[0] = (word as i32) as u32;
         for i in 1..31 {
-            let v = (16807u64 * (state[i - 1] as u64)) % 2147483647;
-            state[i] = v as u32;
+            let hi = word / 127773;
+            let lo = word % 127773;
+            word = 16807 * lo - 2836 * hi;
+            if word < 0 {
+                word += 2147483647;
+            }
+            state[i] = (word as i32) as u32;
         }
         let mut rng = Self {
             r: state,

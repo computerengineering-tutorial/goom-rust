@@ -29,8 +29,12 @@ const VIRTUAL_HEIGHT: u32 = 360;
 
 /// Active audio input source feeding PCM samples to the visualizer.
 enum AudioSource {
-    /// Live CPAL capture or pure-Rust synthetic 128 BPM beat generator.
-    Synthetic(AudioReceiver),
+    /// Live CPAL capture or pure-Rust synthetic 128 BPM beat generator, plus optional
+    /// type-erased `cpal::Stream` kept alive for the duration of live capture.
+    Synthetic(
+        AudioReceiver,
+        #[allow(dead_code)] Option<Box<dyn std::any::Any>>,
+    ),
     /// Decoded audio file player with seek/pause/loop controls.
     File(AudioFilePlayer),
 }
@@ -116,13 +120,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e) => {
                 eprintln!("⚠️  Could not load audio file '{}': {}. Falling back to Demo mode.", path.display(), e);
-                let (receiver, _stream) = AudioReceiver::new(true);
-                AudioSource::Synthetic(receiver)
+                let (receiver, stream) = AudioReceiver::new(true);
+                AudioSource::Synthetic(
+                    receiver,
+                    stream.map(|s| Box::new(s) as Box<dyn std::any::Any>),
+                )
             }
         }
     } else {
-        let (receiver, _stream) = AudioReceiver::new(force_demo);
-        AudioSource::Synthetic(receiver)
+        let (receiver, stream) = AudioReceiver::new(force_demo);
+        AudioSource::Synthetic(
+            receiver,
+            stream.map(|s| Box::new(s) as Box<dyn std::any::Any>),
+        )
     };
 
     let mut engine = GoomEngine::new(VIRTUAL_WIDTH as usize, VIRTUAL_HEIGHT as usize, 44100.0);
@@ -255,8 +265,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // Switch back to Demo / Synthetic Mode
                     Key::Character(ref ch) if ch == "d" || ch == "D" => {
                         println!("🎵 Switching to Demo Mode (Synthetic Beat Generator)");
-                        let (receiver, _stream) = AudioReceiver::new(true);
-                        audio_source = AudioSource::Synthetic(receiver);
+                        let (receiver, stream) = AudioReceiver::new(true);
+                        audio_source = AudioSource::Synthetic(
+                            receiver,
+                            stream.map(|s| Box::new(s) as Box<dyn std::any::Any>),
+                        );
                     }
 
                     // Scene Archetype Cycle
@@ -283,7 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowEvent::RedrawRequested => {
                     // 1. Fetch latest audio samples from active audio source
                     match audio_source {
-                        AudioSource::Synthetic(ref mut receiver) => {
+                        AudioSource::Synthetic(ref mut receiver, _) => {
                             receiver.read_samples(&mut audio_buffer);
                         }
                         AudioSource::File(ref mut player) => {
@@ -309,7 +322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let vol = (engine.metrics().volume * 100.0) as u32;
 
                         let title = match audio_source {
-                            AudioSource::Synthetic(_) => format!(
+                            AudioSource::Synthetic(_, _) => format!(
                                 "Goom Visualizer - [{:?}] [Synthetic Beat] Vol: {}% ({} FPS)",
                                 scene, vol, frame_count
                             ),

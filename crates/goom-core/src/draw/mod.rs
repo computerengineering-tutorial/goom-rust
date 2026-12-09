@@ -115,10 +115,11 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
         // Steep upward (-y): step y by -1, advance x in 16.16 fixed-point.
         if -dy > dx {
             let step_dx = (dx << 16) / -dy;
+            // Matches C `drawmethods.c` `(x1 + 1) << 16` initialization; clamp `xx` to prevent OOB at right edge.
             let mut x = (x1 + 1) << 16;
             let mut y = y1;
             while y >= y2 {
-                let xx = x >> 16;
+                let xx = (x >> 16).min(screenx - 1);
                 let idx = (screenx * y + xx) as usize;
                 pixels[idx] = pixels[idx].blend_add(color);
                 x += step_dx;

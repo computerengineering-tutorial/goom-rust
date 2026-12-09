@@ -91,7 +91,11 @@ fn test_ifs_fractal_flames_rendering() {
         goom_limit: 0.5,
     };
 
-    ifs.update_and_render(&mut fb, &metrics);
+    let back = FrameBuffer::new(320, 240);
+    let mut grandom = goom_core::GoomRandom::new(42);
+    let _ = metrics;
+    ifs.apply(&mut fb, &back, 1, &mut grandom);
+    ifs.apply(&mut fb, &back, 1, &mut grandom);
 
     let lit_pixels = fb.as_slice().iter().filter(|&&p| p != Pixel::BLACK).count();
     assert!(

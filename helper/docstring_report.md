@@ -10,9 +10,9 @@
 
 | Crate | Total Items | Documented | Missing | Coverage |
 | --- | ---: | ---: | ---: | ---: |
-| `goom-android` | 16 | 16 | 0 | 100.0% |
-| `goom-core` | 484 | 484 | 0 | 100.0% |
-| `goom-desktop` | 35 | 35 | 0 | 100.0% |
+| `goom-android` | 17 | 17 | 0 | 100.0% |
+| `goom-core` | 482 | 482 | 0 | 100.0% |
+| `goom-desktop` | 36 | 36 | 0 | 100.0% |
 | `goom-web` | 12 | 12 | 0 | 100.0% |
 
 ## Summary by Category
@@ -21,8 +21,8 @@
 | --- | ---: | ---: | ---: |
 | `build` | 2 | 2 | 0 |
 | `examples` | 36 | 36 | 0 |
-| `src` | 360 | 360 | 0 |
-| `tests` | 149 | 149 | 0 |
+| `src` | 362 | 362 | 0 |
+| `tests` | 147 | 147 | 0 |
 
 ## Missing Docstrings by Item Kind
 

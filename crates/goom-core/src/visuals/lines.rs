@@ -60,13 +60,14 @@ pub fn lightencolor(col: Pixel, power: f32) -> Pixel {
 /// pairs with `5` Deep Blue); any other value returns `GML_BLACK` (`(16, 16, 16)`).
 pub fn get_c_color(mode: i32) -> Pixel {
     match mode {
-        0 => Pixel::from_rgba(230, 120, 18, 255), // GML_RED
-        1 => Pixel::from_rgba(252, 120, 18, 255), // GML_ORANGE_J
-        2 => Pixel::from_rgba(236, 160, 40, 255), // GML_ORANGE_V
-        3 => Pixel::from_rgba(220, 140, 40, 255), // GML_BLEUBLANC
-        4 => Pixel::from_rgba(80, 200, 18, 255),  // GML_VERT
-        5 => Pixel::from_rgba(80, 30, 250, 255),  // GML_BLEU
-        _ => Pixel::from_rgba(16, 16, 16, 255),   // GML_BLACK
+        0 => Pixel::from_rgba(220, 140, 40, 0),  // GML_BLEUBLANC
+        1 => Pixel::from_rgba(230, 120, 18, 0),  // GML_RED
+        2 => Pixel::from_rgba(236, 160, 40, 0),  // GML_ORANGE_V
+        3 => Pixel::from_rgba(252, 120, 18, 0),  // GML_ORANGE_J
+        4 => Pixel::from_rgba(80, 200, 18, 0),   // GML_VERT
+        5 => Pixel::from_rgba(80, 30, 250, 0),   // GML_BLEU
+        6 => Pixel::from_rgba(16, 16, 16, 0),    // GML_BLACK
+        _ => Pixel::from_rgba(0, 0, 0, 0),
     }
 }
 
@@ -108,13 +109,13 @@ impl Default for Vertex {
 #[derive(Debug, Clone)]
 pub struct SingleLine {
     /// Current interpolated baseline vertices (`AUDIO_SAMPLE_LEN` points).
-    points: [Vertex; AUDIO_SAMPLE_LEN],
+    pub points: [Vertex; AUDIO_SAMPLE_LEN],
     /// Target baseline vertices toward which `points` eases by `1/40` per frame.
     points_target: [Vertex; AUDIO_SAMPLE_LEN],
     /// Active geometric topology (`Horizontal`, `Vertical`, or `Circle`).
     mode: LineMode,
     /// Current interpolated RGBA color.
-    color: Pixel,
+    pub color: Pixel,
     /// Target RGBA color toward which `color` eases by `1/64` per frame.
     color_target: Pixel,
     /// Current audio displacement scale multiplier.
@@ -122,7 +123,7 @@ pub struct SingleLine {
     /// Target audio displacement scale multiplier toward which `amplitude` eases by `1/100` per frame.
     amplitude_target: f32,
     /// Current logarithmic brightness parameter (`1.1..=17.5`) passed to [`lightencolor`].
-    power: f32,
+    pub power: f32,
     /// Per-frame step added to `power` (reverses sign at `1.1` and `17.5`).
     powinc: f32,
     /// Current target framebuffer width in pixels.
@@ -136,8 +137,8 @@ impl SingleLine {
     pub fn new(width: usize, height: usize, mode: LineMode, color: Pixel) -> Self {
         let mut points = [Vertex::default(); AUDIO_SAMPLE_LEN];
         let mut points_target = [Vertex::default(); AUDIO_SAMPLE_LEN];
-        Self::generate_geometry(width, height, mode, 0.0, &mut points);
-        Self::generate_geometry(width, height, mode, 0.0, &mut points_target);
+        Self::generate_geometry(width, height, mode, -1.0, &mut points);
+        Self::generate_geometry(width, height, mode, -1.0, &mut points_target);
 
         Self {
             points,
@@ -147,7 +148,7 @@ impl SingleLine {
             color_target: color,
             amplitude: 1.0,
             amplitude_target: 1.0,
-            power: 0.0,
+            power: 1.1,
             powinc: 0.01,
             screen_width: width,
             screen_height: height,
@@ -158,7 +159,7 @@ impl SingleLine {
     pub fn resize(&mut self, width: usize, height: usize) {
         self.screen_width = width;
         self.screen_height = height;
-        Self::generate_geometry(width, height, self.mode, 0.0, &mut self.points_target);
+        Self::generate_geometry(width, height, self.mode, -1.0, &mut self.points_target);
     }
 
     /// Sets a new target `mode`, geometry `param` (Y/X offset or circle radius; `0.0` uses defaults),
@@ -176,11 +177,9 @@ impl SingleLine {
         );
     }
 
-    /// Populates `target` with `AUDIO_SAMPLE_LEN` baseline vertices for `mode` within `(rx, ry)`.
-    ///
-    /// When `param > 0.0`, it overrides the Y baseline (`Horizontal`), X baseline (`Vertical`),
-    /// or circle radius (`Circle`); otherwise centered defaults are used.
-    fn generate_geometry(
+    /// Populates `target` with `AUDIO_SAMPLE_LEN` baseline vertices for `mode` within `(rx, ry)`
+    /// matching C `lines.c:genline`. Negative `param` selects centered defaults.
+    pub fn generate_geometry(
         rx: usize,
         ry: usize,
         mode: LineMode,
@@ -192,25 +191,25 @@ impl SingleLine {
 
         match mode {
             LineMode::Horizontal => {
-                let y_base = if param > 0.0 { param } else { h * 0.5 };
+                let y_base = if param >= 0.0 { param } else { h * 0.5 };
                 for (i, v) in target.iter_mut().enumerate() {
-                    v.x = (i as f32 * w) / (AUDIO_SAMPLE_LEN - 1) as f32;
+                    v.x = (i as f32 * w) / (AUDIO_SAMPLE_LEN as f32);
                     v.y = y_base;
                     v.angle = PI * 0.5;
                 }
             }
             LineMode::Vertical => {
-                let x_base = if param > 0.0 { param } else { w * 0.5 };
+                let x_base = if param >= 0.0 { param } else { w * 0.5 };
                 for (i, v) in target.iter_mut().enumerate() {
                     v.x = x_base;
-                    v.y = (i as f32 * h) / (AUDIO_SAMPLE_LEN - 1) as f32;
+                    v.y = (i as f32 * h) / (AUDIO_SAMPLE_LEN as f32);
                     v.angle = 0.0;
                 }
             }
             LineMode::Circle => {
                 let cx = w * 0.5;
                 let cy = h * 0.5;
-                let radius = if param > 0.0 { param } else { (w.min(h) * 0.35).max(10.0) };
+                let radius = if param >= 0.0 { param } else { (w.min(h) * 0.35).max(10.0) };
                 for (i, v) in target.iter_mut().enumerate() {
                     let angle = 2.0 * PI * (i as f32) / (AUDIO_SAMPLE_LEN as f32);
                     v.x = cx + radius * angle.cos();
@@ -306,13 +305,6 @@ impl SingleLine {
             y1 = y2;
         }
 
-        // Close the loop between the last and first sample in Circle mode.
-        if self.mode == LineMode::Circle {
-            let first_x = (pt0.x + cosa0 * self.amplitude * (data[0] as f32)) as i32;
-            let first_y = (pt0.y + sina0 * self.amplitude * (data[0] as f32)) as i32;
-            draw_line(fb, x1, y1, first_x, first_y, active_color);
-        }
-
         self.update();
     }
 
@@ -340,12 +332,6 @@ impl SingleLine {
             draw_line(fb, x1, y1, x2, y2, active_color);
             x1 = x2;
             y1 = y2;
-        }
-
-        if self.mode == LineMode::Circle {
-            let first_x = (pt0.x + cosa0 * self.amplitude * (data[0] as f32)) as i32;
-            let first_y = (pt0.y + sina0 * self.amplitude * (data[0] as f32)) as i32;
-            draw_line(fb, x1, y1, first_x, first_y, active_color);
         }
 
         self.update_with_rand(grandom);
@@ -384,14 +370,22 @@ pub struct GoomLines {
 }
 
 impl GoomLines {
-    /// Creates a new [`GoomLines`] stereo oscilloscope for `(width, height)` in `Horizontal` mode.
+    /// Creates a new [`GoomLines`] stereo oscilloscope matching C `goom_core.c:97-102`.
     pub fn new(width: usize, height: usize) -> Self {
-        let color1 = get_c_color(0); // GML_RED (Left)
-        let color2 = get_c_color(5); // GML_BLEU (Right)
+        let black = get_c_color(6); // GML_BLACK
+        let mut line1 = SingleLine::new(width, height, LineMode::Horizontal, black);
+        line1.power = 0.0;
+        SingleLine::generate_geometry(width, height, LineMode::Horizontal, height as f32, &mut line1.points);
+        line1.switch_to(LineMode::Circle, 0.4 * height as f32, 1.0, get_c_color(4));
+
+        let mut line2 = SingleLine::new(width, height, LineMode::Horizontal, black);
+        line2.power = 0.0;
+        SingleLine::generate_geometry(width, height, LineMode::Horizontal, 0.0, &mut line2.points);
+        line2.switch_to(LineMode::Circle, 0.2 * height as f32, 1.0, get_c_color(1));
 
         Self {
-            line1: SingleLine::new(width, height, LineMode::Horizontal, color1),
-            line2: SingleLine::new(width, height, LineMode::Horizontal, color2),
+            line1,
+            line2,
             screen_width: width,
             screen_height: height,
             cycle: 0,
@@ -417,9 +411,9 @@ impl GoomLines {
     /// Manually switches both lines to `mode`, assigning `color` to `line1` and its
     /// RGB inverse (`255 - c`) to `line2`.
     pub fn switch_mode(&mut self, mode: LineMode, color: Pixel) {
-        self.line1.switch_to(mode, 0.0, 1.0, color);
+        self.line1.switch_to(mode, -1.0, 1.0, color);
         let color2 = Pixel::from_rgba(255 - color.r(), 255 - color.g(), 255 - color.b(), 255);
-        self.line2.switch_to(mode, 0.0, 1.0, color2);
+        self.line2.switch_to(mode, -1.0, 1.0, color2);
     }
 
     /// Advances the internal 64-bit LCG and returns a pseudo-random `u32` in `0..max`.

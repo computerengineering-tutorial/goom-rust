@@ -247,6 +247,10 @@ impl Starfield {
         grandom: &mut GoomRandom,
     ) {
         let mut max = (((1.0 + goom_power) * (grandom.irand(150) as f32)) as i32) + 100;
+        if self.width == 0 || self.height == 0 {
+            return;
+        }
+
         let mut radius = (1.0 + goom_power) * ((grandom.irand(150) + 50) as f32) / 300.0;
         let mx: i32;
         let my: i32;
@@ -256,12 +260,13 @@ impl Starfield {
         match self.fx_mode {
             FIREWORKS_FX => {
                 // Rejection-sample a burst center outside the central circle of radius `height / 2`
-                // so fireworks frame the center rather than obscuring it.
+                // so fireworks frame the center rather than obscuring it (bounded to avoid spinning
+                // on degenerate dimensions).
                 let h_half = (self.height as i32) / 2;
                 let min_dist_sq = h_half * h_half;
-                let mut lx: i32;
-                let mut ly: i32;
-                loop {
+                let mut lx: i32 = 0;
+                let mut ly: i32 = 0;
+                for _ in 0..64 {
                     lx = grandom.irand(self.width as i32);
                     ly = grandom.irand(self.height as i32);
                     let dx = lx - (self.width as i32) / 2;
@@ -354,8 +359,8 @@ impl Starfield {
                 continue;
             }
 
-            let col = COLVAL[self.stars[i].age as usize];
-            let pixel = Pixel::from_raw(col);
+            let [r, g, b, a] = COLVAL[self.stars[i].age as usize].to_le_bytes();
+            let pixel = Pixel::from_rgba(r, g, b, a);
 
             // Long tail (6 frames back) + short bright core (2 frames back).
             draw_line(

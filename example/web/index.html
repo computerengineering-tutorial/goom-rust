@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Goom Rust — WebAssembly Visualizer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d12;
+      --panel: #151924;
+      --accent: #38bdf8;
+      --beat: #f43f5e;
+      --text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      gap: 12px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      background: var(--panel);
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid #252c3d;
+    }
+    button, select, label.btn {
+      background: #1e2433;
+      color: var(--text);
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover, label.btn:hover { border-color: var(--accent); }
+    button.active { background: #0369a1; border-color: var(--accent); }
+    input[type="file"] { display: none; }
+    canvas {
+      width: min(960px, 100%);
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 10px;
+      border: 1px solid #252c3d;
+      image-rendering: pixelated;
+    }
+    .status {
+      display: flex;
+      gap: 16px;
+      font-size: 13px;
+      color: #94a3b8;
+    }
+    .beat-dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #334155;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .beat-dot.on { background: var(--beat); box-shadow: 0 0 8px var(--beat); }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <button id="btn-synth">Start Synth Beat</button>
+    <button id="btn-mic">Use Microphone</button>
+    <label class="btn">
+      Open Audio File
+      <input id="file-input" type="file" accept="audio/*" />
+    </label>
+    <select id="scene-select">
+      <option value="0">Neon Highway</option>
+      <option value="1">Cyber Tentacles</option>
+      <option value="2">Mystic IFS</option>
+      <option value="3">Hyperspace</option>
+    </select>
+    <button id="btn-auto" class="active">Auto Cycle: ON</button>
+    <button id="btn-bars" class="active">Spectrum Bars: ON</button>
+  </div>
+
+  <canvas id="goom-canvas" width="640" height="360"></canvas>
+
+  <div class="status">
+    <span><span id="beat-dot" class="beat-dot"></span>Beat: <strong id="beat-text">idle</strong></span>
+    <span>Volume: <strong id="vol-text">0.000</strong></span>
+    <span id="mode-text">Mode: Synthetic</span>
+  </div>
+
+  <script type="module">
+    import init, { GoomWeb } from "./pkg/goom_web.js";
+
+    const WIDTH = 640;
+    const HEIGHT = 360;
+    const SAMPLES = 512;
+
+    const canvas = document.getElementById("goom-canvas");
+    const ctx = canvas.getContext("2d");
+    const beatDot = document.getElementById("beat-dot");
+    const beatText = document.getElementById("beat-text");
+    const volText = document.getElementById("vol-text");
+    const modeText = document.getElementById("mode-text");
+
+    const wasm = await init();
+    const goom = new GoomWeb(WIDTH, HEIGHT, 44100);
+
+    let autoCycle = true;
+    let runningSynth = false;
+    let audioCtx = null;
+    let analyser = null;
+    let mediaStream = null;
+    let audioEl = null;
+    let phase = 0;
+
+    const pcm = new Float32Array(SAMPLES * 2);
+
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = SAMPLES * 2;
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    }
+
+    function stopExternalAudio() {
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => t.stop());
+        mediaStream = null;
+      }
+      if (audioEl) {
+        audioEl.pause();
+        audioEl = null;
+      }
+    }
+
+    document.getElementById("btn-synth").addEventListener("click", (e) => {
+      stopExternalAudio();
+      runningSynth = !runningSynth;
+      e.target.textContent = runningSynth ? "Stop Synth Beat" : "Start Synth Beat";
+      e.target.classList.toggle("active", runningSynth);
+      modeText.textContent = runningSynth ? "Mode: Synthetic Beat" : "Mode: Idle";
+    });
+
+    document.getElementById("btn-mic").addEventListener("click", async () => {
+      stopExternalAudio();
+      runningSynth = false;
+      ensureAudioCtx();
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const src = audioCtx.createMediaStreamSource(mediaStream);
+      src.connect(analyser);
+      modeText.textContent = "Mode: Microphone";
+    });
+
+    document.getElementById("file-input").addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      stopExternalAudio();
+      runningSynth = false;
+      ensureAudioCtx();
+      audioEl = new Audio(URL.createObjectURL(file));
+      audioEl.crossOrigin = "anonymous";
+      const src = audioCtx.createMediaElementSource(audioEl);
+      src.connect(analyser);
+      analyser.connect(audioCtx.destination);
+      audioEl.play();
+      modeText.textContent = `Mode: ${file.name}`;
+    });
+
+    document.getElementById("scene-select").addEventListener("change", (e) => {
+      goom.set_scene(Number(e.target.value));
+    });
+
+    document.getElementById("btn-auto").addEventListener("click", (e) => {
+      autoCycle = !autoCycle;
+      goom.set_auto_cycle(autoCycle);
+      e.target.textContent = `Auto Cycle: ${autoCycle ? "ON" : "OFF"}`;
+      e.target.classList.toggle("active", autoCycle);
+    });
+
+    document.getElementById("btn-bars").addEventListener("click", (e) => {
+      const on = goom.toggle_spectrum_bars();
+      e.target.textContent = `Spectrum Bars: ${on ? "ON" : "OFF"}`;
+      e.target.classList.toggle("active", on);
+    });
+
+    function fillSynthPcm() {
+      const beatEnv = Math.pow(Math.max(0, Math.sin(phase * 0.04)), 8);
+      for (let i = 0; i < SAMPLES; i++) {
+        const t = phase + i;
+        const bass = Math.sin(t * 0.015) * (0.25 + 0.7 * beatEnv);
+        const harm = Math.sin(t * 0.06) * 0.25;
+        pcm[i * 2] = Math.max(-1, Math.min(1, bass + harm));
+        pcm[i * 2 + 1] = Math.max(-1, Math.min(1, bass - harm * 0.6));
+      }
+      phase += SAMPLES;
+    }
+
+    function renderLoop() {
+      if (analyser && (mediaStream || (audioEl && !audioEl.paused))) {
+        const mono = new Float32Array(SAMPLES);
+        analyser.getFloatTimeDomainData(mono);
+        for (let i = 0; i < SAMPLES; i++) {
+          pcm[i * 2] = mono[i];
+          pcm[i * 2 + 1] = mono[i];
+        }
+      } else if (runningSynth) {
+        fillSynthPcm();
+      } else {
+        pcm.fill(0);
+      }
+
+      const ptr = goom.render_frame(pcm, 2);
+      const len = goom.buffer_len();
+      const rgba = new Uint8ClampedArray(wasm.memory.buffer, ptr, len);
+      const img = new ImageData(rgba, WIDTH, HEIGHT);
+      ctx.putImageData(img, 0, 0);
+
+      const isGoom = goom.is_goom();
+      beatDot.classList.toggle("on", isGoom);
+      beatText.textContent = isGoom ? "GOOM!" : "normal";
+      volText.textContent = goom.volume().toFixed(3);
+
+      requestAnimationFrame(renderLoop);
+    }
+
+    requestAnimationFrame(renderLoop);
+  </script>
+</body>
+</html>

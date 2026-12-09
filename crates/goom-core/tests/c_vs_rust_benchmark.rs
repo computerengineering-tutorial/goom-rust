@@ -42,6 +42,19 @@ extern "C" {
     /// Frees a C `GoomRandom` PRNG state.
     fn goom_random_free(grandom: *mut std::ffi::c_void);
 
+    /// C Goom 2k4 `lighten` reference function.
+    fn c_test_lighten(value: u8, power: f32) -> u8;
+    /// C Goom 2k4 `lightencolor` reference function.
+    fn c_test_lightencolor(col: u32, power: f32) -> u32;
+    /// Switches C `GMLine` mode/color.
+    fn goom_lines_switch_to(
+        gml: *mut std::ffi::c_void,
+        id_dest: i32,
+        param: f32,
+        amplitude: f32,
+        col: i32,
+    );
+
     /// C Goom 2k4 256-entry sine lookup table.
     static sin256: [f32; 256];
     /// C Goom 2k4 256-entry cosine lookup table (with `cos256[0] == 0.0` quirk).
@@ -897,6 +910,7 @@ fn test_unit15_zoom_vector_modes_identical() {
 
     for &mode in &modes {
         filter.switch_mode(mode, 0.3);
+        filter.noisify = false;
         filter.hypercos_effect = true;
         filter.h_plane_effect = 2;
         filter.v_plane_effect = -2;
@@ -930,31 +944,33 @@ fn test_unit16_oscilloscope_lines_complete_parity() {
     println!("\n=== UNIT 16: OSCILLOSCOPE LINES & COMPLEMENTARY PALETTES ===");
     use goom_core::visuals::lines::{get_c_color, lighten, lightencolor, LineMode, SingleLine};
 
-    // 1. Lighten transfer function parity across whole u8 domain and power range
+    // 1. Lighten transfer function parity against live C c_test_lighten
     for &pow in &[1.1f32, 2.5f32, 5.0f32, 10.0f32, 17.5f32] {
         for val in 0..=255u8 {
-            let t = (val as f32) * pow.log10() / 2.0;
-            let expected = if t > 0.0 {
-                (t as i32).clamp(0, 255) as u8
-            } else {
-                0
-            };
-            assert_eq!(lighten(val, pow), expected);
+            let c_expected = unsafe { c_test_lighten(val, pow) };
+            assert_eq!(lighten(val, pow), c_expected);
         }
     }
 
-    // 2. Lightencolor preserves alpha and scales RGB
+    // 2. Lightencolor parity against live C c_test_lightencolor
     let test_pixel = Pixel::from_rgba(200, 100, 50, 255);
     let lightened = lightencolor(test_pixel, 4.0);
-    assert_eq!(lightened.a(), 255);
-    assert_eq!(lightened.r(), lighten(200, 4.0));
-    assert_eq!(lightened.g(), lighten(100, 4.0));
-    assert_eq!(lightened.b(), lighten(50, 4.0));
+    let c_lightened = unsafe { c_test_lightencolor(test_pixel.as_raw(), 4.0) };
+    assert_eq!(lightened.as_raw() & 0x00ffffff, c_lightened & 0x00ffffff);
 
-    // 3. 7 Goom Color Palettes match C lines.c
-    let red = get_c_color(0);
+    // 3. 7 Goom Color Palettes match live C goom_lines_switch_to (lines.h:58-64)
+    let goom_ptr = unsafe { goom_init(128, 128) };
+    let gmline1 = unsafe { *((goom_ptr as *const u8).add(5144) as *const *mut std::ffi::c_void) };
+    for mode in 0..=6 {
+        unsafe { goom_lines_switch_to(gmline1, 1, 64.0, 1.0, mode); }
+        let c_col2 = unsafe { *((gmline1 as *const u8).add(40) as *const u32) };
+        let rc = get_c_color(mode);
+        assert_eq!(rc.as_raw() & 0x00ffffff, c_col2 & 0x00ffffff);
+    }
+    unsafe { goom_close(goom_ptr); }
+    let red = get_c_color(1); // GML_RED = 1
     assert_eq!((red.r(), red.g(), red.b()), (230, 120, 18));
-    let bleu = get_c_color(5);
+    let bleu = get_c_color(5); // GML_BLEU = 5
     assert_eq!((bleu.r(), bleu.g(), bleu.b()), (80, 30, 250));
 
     // Verify complementary pairs (c2 = 5 - c1)

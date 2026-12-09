@@ -5,7 +5,7 @@
 //! internals, and pixel-level differences to pinpoint any divergence.
 
 use goom_core::GoomEngine;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
@@ -239,7 +239,8 @@ fn main() {
     unsafe { c_get_tentacle_colors(c_goom, &mut col, &mut color, &mut colorlow); }
     println!("C initial tentacle colors: col=0x{:x}, color=0x{:x}, colorlow=0x{:x}", col, color, colorlow);
 
-    let pcm_data = load_song_pcm(Path::new("song.m4a")).expect("Failed to load song.m4a");
+    let song_path = std::env::var("GOOM_SONG_PATH").unwrap_or_else(|_| "demo_audio/song.m4a".to_string());
+    let pcm_data = load_song_pcm(Path::new(&song_path)).expect("Failed to load song.m4a");
     println!("Loaded {} samples from song.m4a", pcm_data.len());
 
     for frame in 0..600 {
@@ -328,7 +329,7 @@ fn main() {
             println!("=== END FRAME 438 R CALLS ===");
         }
 
-        if frame >= 129 && frame <= 133 {
+        if frame == 140 || frame == 150 || frame == 160 || frame == 175 {
             let (mut c_fac, mut c_adj, mut c_light, mut c_th, mut c_vis) = (0.0f32, 0.0f32, 0.0f32, 0i32, 0.0f32);
             let (mut c_lg, mut c_gp, mut c_tsg) = (0.0f32, 0.0f32, 0i32);
             unsafe {
@@ -337,9 +338,14 @@ fn main() {
             }
             let r_fac = rust_engine.convolve.factor_p;
             let r_lg = 1.0 - (rust_engine.last_metrics.time_since_last_goom as f32 / 20.0);
-            println!("  [AFTER F{:02}] C: fac={:.6}, tsg={}, lg={:.4}, gp={:.6} | Rust: fac={:.6}, tsg={}, lg={:.4}, gp={:.6}",
-                frame, c_fac, c_tsg, c_lg, c_gp,
-                r_fac, rust_engine.last_metrics.time_since_last_goom, r_lg, rust_engine.last_metrics.goom_power);
+            let c_p1 = unsafe { std::slice::from_raw_parts(p1_ptr, total_pixels) };
+            let r_p1 = rust_engine.buf_src().as_slice();
+            let p1_eq = (0..total_pixels).filter(|&i| (c_p1[i] & 0xffffff) == (r_p1[i].as_raw() & 0xffffff)).count();
+            println!(
+                "  [AFTER F{:03}] C: fac={:.4} th={} vis={:.4} | R: fac={:.4} th={} vis={:.4} | p1_eq={}/{}",
+                frame, c_fac, c_th, c_vis, r_fac, rust_engine.convolve.theta, rust_engine.convolve.visibility, p1_eq, total_pixels
+            );
+            let _ = (c_adj, c_light, c_lg, c_gp, c_tsg, r_lg);
         }
 
         if frame == 64 {
@@ -412,6 +418,22 @@ fn main() {
             let r_p2 = rust_engine.buf_dst().as_slice();
             println!("  [F{:02} P1] C p1=0x{:08x}, p2=0x{:08x} | R p1=0x{:08x}, p2=0x{:08x}",
                 frame, c_p1[1], c_p2[1], r_p1[1].as_raw(), r_p2[1].as_raw());
+        }
+
+        if frame >= 130 && frame <= 175 && (frame % 5 == 0 || frame == 132 || frame == 133 || frame == 148 || frame == 149) {
+            let (mut cm, mut cb, mut ci, mut cgs, mut cr, mut cn, mut cmx, mut cmy, mut cs, mut cd) =
+                (0i32, 0i32, 0i32, 0.0f32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32);
+            unsafe {
+                c_get_zoom_filter_state(c_goom, &mut cm, &mut cb, &mut ci, &mut cgs, &mut cr, &mut cn, &mut cmx, &mut cmy, &mut cs, &mut cd);
+            }
+            println!(
+                "  [F{:03} ZOOM] C: m={} br={} il={} spd={:.4} rev={} noi={} mid=({},{}) s={} d={} | R: m={} br={} il={} spd={:.4} rev={} noi={} mid=({},{}) s={} d={}",
+                frame, cm, cb, ci, cgs, cr, cn, cmx, cmy, cs, cd,
+                rust_engine.feedback.mode, rust_engine.feedback.buffratio, rust_engine.feedback.interlace_start,
+                rust_engine.feedback.general_speed, rust_engine.feedback.reverse, rust_engine.feedback.noisify,
+                rust_engine.feedback.middle_x, rust_engine.feedback.middle_y,
+                rust_engine.feedback.brut_s[0], rust_engine.feedback.brut_d[0]
+            );
         }
 
         if frame == 35 || frame == 84 || frame == 175 {

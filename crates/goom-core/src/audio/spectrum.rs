@@ -63,13 +63,17 @@ impl SpectrumAnalyzer {
             let fft = planner.plan_fft_forward(fft_size);
             let scratch_len = fft.get_scratch_len();
 
-            // Precompute Hann window to minimize spectral leakage
-            let window: Vec<f32> = (0..fft_size)
-                .map(|i| {
-                    0.5 * (1.0
-                        - (2.0 * std::f32::consts::PI * i as f32 / (fft_size - 1) as f32).cos())
-                })
-                .collect();
+            // Precompute Hann window to minimize spectral leakage (flat 1.0 if fft_size <= 1).
+            let window: Vec<f32> = if fft_size <= 1 {
+                vec![1.0; fft_size]
+            } else {
+                (0..fft_size)
+                    .map(|i| {
+                        0.5 * (1.0
+                            - (2.0 * std::f32::consts::PI * i as f32 / (fft_size - 1) as f32).cos())
+                    })
+                    .collect()
+            };
 
             let output_len = fft_size / 2 + 1;
 

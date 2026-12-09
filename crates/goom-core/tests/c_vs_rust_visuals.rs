@@ -7,15 +7,30 @@
 //! 3. Water Convolve Sinusoidal Ripple Tables (`convolve_fx.c` vs `goom_core::visuals::water`)
 //! 4. 3D Perspective Tentacles (`tentacle3d.c`, `surf3d.c`, `v3d.c` vs `goom_core::visuals::tentacle3d`)
 
+use goom_core::visuals::stars::Star;
 use goom_core::{
-    FrameBuffer, GoomEngine, IfsFractal, Pixel, SoundMetrics, StarMode, StarParticle, Starfield,
+    FrameBuffer, GoomEngine, GoomRandom, IfsFractal, Pixel, SoundMetrics, Starfield,
     Tentacles3d, Vec3, WaterDistortion, AUDIO_SAMPLE_LEN,
 };
 use std::f32::consts::PI as PI_F32;
 use std::f64::consts::PI as PI_F64;
 
+#[repr(C)]
+struct CVisualFX {
+    init: extern "C" fn(*mut CVisualFX, *mut std::ffi::c_void),
+    free: extern "C" fn(*mut CVisualFX),
+    apply: extern "C" fn(*mut CVisualFX, *mut u32, *mut u32, *mut std::ffi::c_void),
+    fx_data: *mut std::ffi::c_void,
+    params: *mut std::ffi::c_void,
+}
+
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    fn goom_close(goom_info: *mut std::ffi::c_void);
+    fn c_set_random_seed(goom_info: *mut std::ffi::c_void, seed: u32);
+    fn c_get_grandom_pos(goom_info: *mut std::ffi::c_void) -> u16;
+    fn ifs_visualfx_create() -> CVisualFX;
     /// Projects a 3D point `(x, y, z)` to 2D screen coordinates using C `V3D_TO_V2D`.
     fn c_test_v3d_to_v2d(
         x: f32,
@@ -169,8 +184,8 @@ fn test_flying_stars_colval_palette_and_physics() {
         assert!((cage - expected_age).abs() < 1e-6, "C step {step} age mismatch");
     }
 
-    // 3. Verify Rust `StarParticle` Struct and Dynamics
-    let mut rust_particle = StarParticle {
+    // 3. Verify Rust `Star` Struct and Dynamics
+    let mut rust_particle = Star {
         x: init_x,
         y: init_y,
         vx: init_vx,
@@ -178,37 +193,23 @@ fn test_flying_stars_colval_palette_and_physics() {
         ax: 0.0,
         ay: c_gravity,
         age: 0.0,
-        max_age: 50.0,
-        size: 1,
-        color: Pixel::WHITE,
-        alive: true,
+        vage: 0.02,
     };
 
-    // Step Rust particle dynamics (semi-implicit Euler: v += a, x += v, age += 1.0)
+    // Step Rust particle dynamics (semi-implicit Euler: v += a, x += v, age += vage)
     for _ in 0..50 {
         rust_particle.vx += rust_particle.ax;
         rust_particle.vy += rust_particle.ay;
         rust_particle.x += rust_particle.vx;
         rust_particle.y += rust_particle.vy;
-        rust_particle.age += 1.0;
+        rust_particle.age += rust_particle.vage;
     }
-    assert_eq!(rust_particle.age, 50.0);
+    assert!((rust_particle.age - 1.0).abs() < 1e-5);
     assert!((rust_particle.vx - init_vx).abs() < 1e-5);
     assert!((rust_particle.vy - (init_vy + 50.0 * c_gravity)).abs() < 1e-4);
 
-    // 4. Verify Rust `Starfield` FX Engine Modes and Execution
+    // 4. Verify Rust `Starfield` FX Execution
     let mut starfield = Starfield::new(320, 240);
-    assert_eq!(starfield.mode(), StarMode::Fireworks);
-
-    starfield.set_mode(StarMode::Fountain);
-    assert_eq!(starfield.mode(), StarMode::Fountain);
-
-    starfield.set_mode(StarMode::Starfield);
-    assert_eq!(starfield.mode(), StarMode::Starfield);
-
-    // Spawn radial explosion
-    starfield.spawn_firework(160.0, 120.0, 30, 0.7, Pixel::from_rgba(255, 180, 40, 255));
-
     let mut fb = FrameBuffer::new(320, 240);
     let metrics = SoundMetrics {
         volume: 0.8,
@@ -391,27 +392,49 @@ fn test_ifs_fractal_decay_recay_state_machine() {
     );
     assert!(next_dist < initial_dist, "Distance strictly contracts");
 
-    // 6. Test Rust `IfsFractal` Execution
-    let mut ifs = IfsFractal::new();
-    let mut fb = FrameBuffer::new(128, 128);
-    let sound_metrics = SoundMetrics {
-        volume: 0.6,
-        rms: 0.4,
-        accel: 0.3,
-        speed: 0.5,
-        is_goom: false,
-        is_big_goom: false,
-        goom_power: 0.0,
-        time_since_last_goom: 10,
-        time_since_last_big_goom: 50,
-        goom_limit: 0.5,
-    };
+    // 6. Test Rust `IfsFractal` vs live C `ifs_visualfx_create()` pixel-by-pixel & PRNG lockstep
+    let w = 128usize;
+    let h = 128usize;
+    let total = w * h;
+    let c_goom = unsafe { goom_init(w as u32, h as u32) };
+    assert!(!c_goom.is_null());
+    unsafe { c_set_random_seed(c_goom, 42); }
+    let mut c_ifs = unsafe { ifs_visualfx_create() };
+    (c_ifs.init)(&mut c_ifs, c_goom);
 
-    ifs.update_and_render(&mut fb, &sound_metrics);
+    let mut ifs = IfsFractal::new();
+    let mut fb = FrameBuffer::new(w, h);
+    let back = FrameBuffer::new(w, h);
+    let mut c_dest = vec![0u32; total];
+    let mut c_back = vec![0u32; total];
+    let mut grandom = GoomRandom::new(42);
+
+    for frame in 0..5 {
+        fb.clear(Pixel::BLACK);
+        c_dest.fill(0);
+        ifs.apply(&mut fb, &back, 1, &mut grandom);
+        (c_ifs.apply)(&mut c_ifs, c_back.as_mut_ptr(), c_dest.as_mut_ptr(), c_goom);
+
+        assert_eq!(
+            grandom.pos,
+            unsafe { c_get_grandom_pos(c_goom) },
+            "IFS PRNG pos mismatch at frame {frame}"
+        );
+        for i in 0..total {
+            assert_eq!(
+                fb.as_slice()[i].as_raw() & 0x00ffffff,
+                c_dest[i] & 0x00ffffff,
+                "IFS pixel mismatch at frame {frame} pixel {i}"
+            );
+        }
+    }
     let has_ifs_pixels = fb.as_slice().iter().any(|&p| p != Pixel::BLACK);
     assert!(has_ifs_pixels, "IFS must render dancing flame points");
 
-    println!("  => IFS state machine (decay_ifs, recay_ifs, ifs_incr) & affine math VERIFIED!");
+    (c_ifs.free)(&mut c_ifs);
+    unsafe { goom_close(c_goom); }
+
+    println!("  => IFS state machine, affine math, AND live C ifs_visualfx_create() pixel-by-pixel VERIFIED!");
 }
 
 // ============================================================================

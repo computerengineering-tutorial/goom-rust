@@ -108,6 +108,21 @@ pub unsafe extern "C" fn goom_android_get_buffer_ptr(engine: *mut GoomEngine) ->
     }
 }
 
+/// Returns the byte length of the engine's internal RGBA framebuffer (`width * height * 4`),
+/// or `0` if `engine` is null.
+///
+/// # Safety
+///
+/// If non-null, `engine` must point to a valid [`GoomEngine`].
+#[no_mangle]
+pub unsafe extern "C" fn goom_android_get_buffer_len(engine: *mut GoomEngine) -> usize {
+    if let Some(engine) = engine.as_ref() {
+        engine.framebuffer().as_raw_bytes().len()
+    } else {
+        0
+    }
+}
+
 /// Switches the active scene (`0`: `NeonHighway`, `1`: `CyberTentacles`, `2`: `MysticIFS`, `_`: `Hyperspace`).
 ///
 /// Passing a null `engine` pointer is a no-op.

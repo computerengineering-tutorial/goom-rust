@@ -101,6 +101,31 @@ pub struct FeedbackFilter {
     libc_rng: GlibcRandom,
 }
 
+/// Configuration snapshot passed to [`FeedbackFilter::step_zoom_filter`] when zoom parameters change.
+#[derive(Clone, Copy, Debug)]
+pub struct ZoomFilterConfig {
+    /// Active displacement field mode (`NORMAL_MODE` .. `SPEEDWAY_MODE`).
+    pub mode: u8,
+    /// Integer zoom speed (`0..=255`, `128` neutral).
+    pub vitesse: i32,
+    /// Reverse zoom direction flag.
+    pub reverse: bool,
+    /// Horizontal zoom center in pixels.
+    pub middle_x: usize,
+    /// Vertical zoom center in pixels.
+    pub middle_y: usize,
+    /// Horizontal planar shear coefficient.
+    pub h_plane: i32,
+    /// Vertical planar shear coefficient.
+    pub v_plane: i32,
+    /// Per-pixel pseudo-random jitter flag.
+    pub noisify: bool,
+    /// Wave effect flag.
+    pub wave_effect: bool,
+    /// Hypercos cross-axis shear flag.
+    pub hypercos_effect: bool,
+}
+
 impl FeedbackFilter {
     /// Create new Goom 2k4 zoom & vector displacement filter for the given resolution
     /// using the default RNG seed (`42`).
@@ -155,7 +180,8 @@ impl FeedbackFilter {
     /// Each non-zero weight is decremented by 1 so the sum fits cleanly within 255
     /// (preventing overflow on `>> 8`), and packed into the 4 bytes of a `u32`.
     /// When `(coefh, coefv) == (0, 0)`, `i1` is stored directly as `255`.
-    fn generate_precal_coef() -> [[u32; 16]; 16] {
+    /// Generates the 16x16 subpixel bilinear interpolation weight table (`precal_coef`).
+    pub fn generate_precal_coef() -> [[u32; 16]; 16] {
         let mut coef = [[0u32; 16]; 16];
         for coefh in 0..16 {
             for coefv in 0..16 {
@@ -220,8 +246,7 @@ impl FeedbackFilter {
     /// from Frame N-1 (creating an outward zoom effect).
     pub fn zoom_vector(&mut self, x: f32, y: f32) -> (f32, f32) {
         let sq_dist = x * x + y * y;
-        let speed = if self.reverse { -self.general_speed } else { self.general_speed };
-        let mut coef_vitesse = (1.0 + speed) / 50.0;
+        let mut coef_vitesse = (1.0 + self.general_speed) / 50.0;
 
         match self.mode {
             CRYSTAL_BALL_MODE => {
@@ -239,13 +264,9 @@ impl FeedbackFilter {
             SPEEDWAY_MODE => {
                 coef_vitesse *= 4.0 * y;
             }
-            HYPERCOS1_MODE | HYPERCOS2_MODE => {
-                coef_vitesse += (sq_dist * 12.0).cos() / 80.0;
-            }
-            YONLY_MODE => {
-                coef_vitesse *= y.abs() * 2.0;
-            }
-            _ => {}
+            // HYPERCOS1_MODE, HYPERCOS2_MODE, and YONLY_MODE are commented out in C `filters.c:169-174`
+            // and fall through to `default` (no-op).
+            HYPERCOS1_MODE | HYPERCOS2_MODE | YONLY_MODE | _ => {}
         }
 
         // Clamp radial velocity to prevent extreme/unstable jumps near the corners.
@@ -374,7 +395,7 @@ impl FeedbackFilter {
         }
 
         self.interlace_start += interlace_incr as i32;
-        if y_start >= self.height.saturating_sub(1) {
+        if max_end >= self.height {
             self.interlace_start = -1;
         }
     }
@@ -464,13 +485,80 @@ impl FeedbackFilter {
         self.apply_bilinear(&temp, fb);
     }
 
-    /// Core 4-Tap Bilinear Sub-pixel Zoom Transform (`c_zoom`).
+    /// Core 4-Tap Bilinear Sub-pixel Zoom Transform (`c_zoom`) using current `switch_incr`.
+    pub fn apply_bilinear(&mut self, src: &FrameBuffer, dest: &mut FrameBuffer) {
+        self.apply_bilinear_with_morph(src, dest, self.switch_incr, self.switch_mult);
+    }
+
+    /// Authentic C `zoomFilterFastRGB` step (`filters.c:551-645`), handling the 16-frame
+    /// interlaced `make_zoom_buffer_stripe`, `interlace_start == -2` config gate,
+    /// `switch_incr` / `switch_mult` morphing, and 4-tap bilinear zoom.
+    pub fn step_zoom_filter(
+        &mut self,
+        src: &FrameBuffer,
+        dest: &mut FrameBuffer,
+        mut zf: Option<ZoomFilterConfig>,
+        switch_incr: i32,
+        switch_mult: f32,
+    ) {
+        let h = self.height;
+        if self.width == 0 || h == 0 {
+            return;
+        }
+
+        if self.interlace_start != -2 {
+            zf = None;
+        }
+
+        if let Some(cfg) = zf {
+            self.reverse = cfg.reverse;
+            let speed = (cfg.vitesse - 128) as f32 / 128.0;
+            self.general_speed = if cfg.reverse { -speed } else { speed };
+            self.middle_x = cfg.middle_x;
+            self.middle_y = cfg.middle_y;
+            self.mode = cfg.mode;
+            self.h_plane_effect = cfg.h_plane;
+            self.v_plane_effect = cfg.v_plane;
+            self.wave_effect = cfg.wave_effect;
+            self.hypercos_effect = cfg.hypercos_effect;
+            self.noisify = cfg.noisify;
+            self.interlace_start = 0;
+        }
+
+        if self.interlace_start == -1 {
+            let total = self.width * h * 2;
+            for i in (0..total).step_by(2) {
+                let sx = self.brut_s[i];
+                let sy = self.brut_s[i + 1];
+                self.brut_s[i] = sx + (((self.brut_d[i] - sx) * self.buffratio) >> BUFFPOINTNB);
+                self.brut_s[i + 1] = sy + (((self.brut_d[i + 1] - sy) * self.buffratio) >> BUFFPOINTNB);
+            }
+            self.buffratio = 0;
+            std::mem::swap(&mut self.brut_d, &mut self.brut_t);
+            self.interlace_start = -2;
+        }
+
+        if self.interlace_start >= 0 {
+            let stripe = (h / 16).max(1);
+            self.make_zoom_buffer_stripe(stripe);
+        }
+
+        self.apply_bilinear_with_morph(src, dest, switch_incr, switch_mult);
+    }
+
+    /// Core 4-Tap Bilinear Sub-pixel Zoom Transform (`c_zoom`) with explicit morph parameters.
     ///
     /// Reads from `src` (Frame N-1) and writes bilinearly filtered & decayed pixels into `dest` (Frame N).
     /// Out-of-bounds source coordinates (`px < 0`, `py < 0`, `px >= (w-1)<<4`, `py >= (h-1)<<4`)
     /// are clamped to [`Pixel::BLACK`], which guarantees that the 2x2 tap `(pos, pos+1, pos+w, pos+w+1)`
     /// stays strictly within `src_pixels`.
-    pub fn apply_bilinear(&mut self, src: &FrameBuffer, dest: &mut FrameBuffer) {
+    fn apply_bilinear_with_morph(
+        &mut self,
+        src: &FrameBuffer,
+        dest: &mut FrameBuffer,
+        switch_incr: i32,
+        switch_mult: f32,
+    ) {
         let w = self.width;
         let h = self.height;
         if w == 0 || h == 0 {
@@ -478,9 +566,15 @@ impl FeedbackFilter {
         }
 
         // Advance morphing ratio between Source and Destination grids
-        self.buffratio += self.switch_incr;
-        if self.buffratio > BUFFPOINTMASK {
-            self.buffratio = BUFFPOINTMASK;
+        if switch_incr != 0 {
+            self.buffratio += switch_incr;
+            if self.buffratio > BUFFPOINTMASK {
+                self.buffratio = BUFFPOINTMASK;
+            }
+        }
+        if switch_mult != 1.0 {
+            self.buffratio = (BUFFPOINTMASK as f32 * (1.0 - switch_mult)
+                + (self.buffratio as f32) * switch_mult) as i32;
         }
 
         // Upper bounds in 1/16-pixel fixed point so `pos + w + 1` never exceeds `w * h - 1`.
@@ -520,42 +614,26 @@ impl FeedbackFilter {
                     let c3 = (coeffs >> 16) & 0xff;
                     let c4 = (coeffs >> 24) & 0xff;
 
-                    // Sample 2x2 neighborhood in `0xAABBGGRR` layout.
-                    let p1 = src_pixels[pos].0;
-                    let p2 = src_pixels[pos + 1].0;
-                    let p3 = src_pixels[pos + w].0;
-                    let p4 = src_pixels[pos + w + 1].0;
-
-                    let r1 = p1 & 0xff;
-                    let g1 = (p1 >> 8) & 0xff;
-                    let b1 = (p1 >> 16) & 0xff;
-
-                    let r2 = p2 & 0xff;
-                    let g2 = (p2 >> 8) & 0xff;
-                    let b2 = (p2 >> 16) & 0xff;
-
-                    let r3 = p3 & 0xff;
-                    let g3 = (p3 >> 8) & 0xff;
-                    let b3 = (p3 >> 16) & 0xff;
-
-                    let r4 = p4 & 0xff;
-                    let g4 = (p4 >> 8) & 0xff;
-                    let b4 = (p4 >> 16) & 0xff;
+                    // Sample 2x2 neighborhood in endian-agnostic `[r, g, b, a]` byte order.
+                    let [r1, g1, b1, _] = src_pixels[pos].to_bytes();
+                    let [r2, g2, b2, _] = src_pixels[pos + 1].to_bytes();
+                    let [r3, g3, b3, _] = src_pixels[pos + w].to_bytes();
+                    let [r4, g4, b4, _] = src_pixels[pos + w + 1].to_bytes();
 
                     // Weighted sum + fixed-point trail decay (-5/256) before normalizing by >> 8.
-                    let mut r = r1 * c1 + r2 * c2 + r3 * c3 + r4 * c4;
+                    let mut r = (r1 as u32) * c1 + (r2 as u32) * c2 + (r3 as u32) * c3 + (r4 as u32) * c4;
                     if r > 5 { r -= 5; }
                     r >>= 8;
 
-                    let mut g = g1 * c1 + g2 * c2 + g3 * c3 + g4 * c4;
+                    let mut g = (g1 as u32) * c1 + (g2 as u32) * c2 + (g3 as u32) * c3 + (g4 as u32) * c4;
                     if g > 5 { g -= 5; }
                     g >>= 8;
 
-                    let mut b = b1 * c1 + b2 * c2 + b3 * c3 + b4 * c4;
+                    let mut b = (b1 as u32) * c1 + (b2 as u32) * c2 + (b3 as u32) * c3 + (b4 as u32) * c4;
                     if b > 5 { b -= 5; }
                     b >>= 8;
 
-                    dest_pixels[row_offset + x] = Pixel(0xff000000 | (b << 16) | (g << 8) | r);
+                    dest_pixels[row_offset + x] = Pixel::from_rgba(r as u8, g as u8, b as u8, 0xff);
                 }
             }
         }

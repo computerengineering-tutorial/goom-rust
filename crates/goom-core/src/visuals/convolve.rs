@@ -152,7 +152,7 @@ impl ConvolveFx {
         let rotate_coef = 4.0 + goom_power as f64 * 6.0;
 
         self.ftheta = (self.ftheta as f64 + rotate_coef * (rotate_param * 6.3).sin()) as f32;
-        self.theta = (self.ftheta as u32 % NB_THETA as u32) as usize;
+        self.theta = (self.ftheta as i32).rem_euclid(NB_THETA as i32) as usize;
 
         // Slowly oscillate motif contrast (`visibility`), clamped to >= 0.0.
         self.visibility = ((fcycle * 0.001 + 1.5).cos() * (fcycle * 0.008).sin()
@@ -195,6 +195,8 @@ impl ConvolveFx {
         height: usize,
         iff: i32,
     ) {
+        self.compute_tables(height);
+
         let c = self.h_cos[self.theta];
         let s = self.h_sin[self.theta];
 
@@ -240,18 +242,16 @@ impl ConvolveFx {
                 let row = ((ytex >> 16) & 0x7f) as usize;
                 let col = ((xtex >> 16) & 0x7f) as usize;
                 let motif_val = self.conv_motif[row][col] as usize;
-                let iff2 = ifftab[motif_val & 0xf];
+                let iff2 = ifftab[motif_val & 0xf].max(0) as u32;
 
                 // Scale R, G, B by `iff2 / 256` with saturation at 255; preserve alpha.
                 let p = src[i];
-                let r = (((p.r() as u32 * iff2 as u32) >> 8).min(255)) as u8;
-                let g = (((p.g() as u32 * iff2 as u32) >> 8).min(255)) as u8;
-                let b = (((p.b() as u32 * iff2 as u32) >> 8).min(255)) as u8;
+                let r = (((p.r() as u32 * iff2) >> 8).min(255)) as u8;
+                let g = (((p.g() as u32 * iff2) >> 8).min(255)) as u8;
+                let b = (((p.b() as u32 * iff2) >> 8).min(255)) as u8;
                 dest[i] = Pixel::from_rgba(r, g, b, p.a());
                 i += 1;
             }
         }
-
-        self.compute_tables(height);
     }
 }

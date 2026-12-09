@@ -117,14 +117,8 @@ struct Fractal {
     count: i32,
     /// Morphing speed along the spline (default `6`, giving `~166` frames per segment).
     speed: i32,
-    /// Target framebuffer width in pixels.
-    width: i32,
-    /// Target framebuffer height in pixels.
-    height: i32,
     /// Number of points written into `buffer2` during the current `draw_fractal` pass.
     cur_pt: usize,
-    /// Preallocated capacity of `buffer1` and `buffer2` (`(nb_simi - 1) * nb_simi^(depth + 3)`).
-    max_pt: usize,
     /// Monotonic frame/color counter incremented in `draw_ifs`.
     col: i32,
     /// Double-buffered point list (swapped with `buffer2` at the end of `draw_fractal`).
@@ -260,10 +254,7 @@ impl IfsFractal {
             nb_simi,
             count: 0,
             speed: 6,
-            width: width as i32,
-            height: height as i32,
             cur_pt: 0,
-            max_pt,
             col: 0,
             buffer1: vec![IFSPoint::default(); max_pt],
             buffer2: vec![IFSPoint::default(); max_pt],
@@ -315,8 +306,8 @@ impl IfsFractal {
                 f.cur_pt += 1;
             }
 
-            // Recurse only while depth remains and point movement is significant (>= 16 units).
-            if f.depth > 0 && (((x - xo) >> 4) != 0) && (((y - yo) >> 4) != 0) {
+            // Recurse matching C `((x - xo) >> 4) && ((y - yo) >> 4)` (negative shifts are non-zero).
+            if f.depth > 0 && ((x - xo) >> 4) != 0 && ((y - yo) >> 4) != 0 {
                 f.depth -= 1;
                 Self::trace_recursive(f, x, y);
                 f.depth += 1;
@@ -468,11 +459,11 @@ impl IfsFractal {
             7 - self.cycle / 10
         };
 
-        let mut bytes = couleursl.to_ne_bytes();
+        let mut bytes = couleursl.to_le_bytes();
         for b in bytes.iter_mut() {
             *b >>= cycle10;
         }
-        couleursl = u32::from_ne_bytes(bytes);
+        couleursl = u32::from_le_bytes(bytes);
 
         let nbpt = self.draw_ifs(grandom);
 
@@ -483,7 +474,7 @@ impl IfsFractal {
 
         // Plot every `increment`-th fractal point additively onto `back` -> `dest`.
         if nbpt > 1 && increment > 0 {
-            let cra = couleursl.to_ne_bytes();
+            let cra = couleursl.to_le_bytes();
             let dest_slice = dest.as_mut_slice();
             let back_slice = back.as_slice();
 

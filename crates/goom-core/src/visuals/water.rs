@@ -51,10 +51,13 @@ impl WaterDistortion {
         if width == 0 || height == 0 {
             return;
         }
+        if self.scratch.len() != width * height {
+            self.resize(width, height);
+        }
 
         // Advance wave phases; higher audio speed accelerates ripple propagation.
-        self.phase_x += 0.06 + metrics.speed * 0.08;
-        self.phase_y += 0.04 + metrics.speed * 0.05;
+        self.phase_x = (self.phase_x + 0.06 + metrics.speed * 0.08) % std::f32::consts::TAU;
+        self.phase_y = (self.phase_y + 0.04 + metrics.speed * 0.05) % std::f32::consts::TAU;
 
         // Ripple amplitude surges with volume and spikes 1.8x on detected beats (`is_goom`).
         let amp_base = 3.0 + metrics.volume * 4.0;
@@ -76,18 +79,20 @@ impl WaterDistortion {
         let freq_y = 0.05;
         let freq_x = 0.04;
 
+        // Precompute column-invariant vertical displacement once per frame.
+        let disp_y_lut: Vec<i32> = (0..width)
+            .map(|x| ((x as f32 * freq_x + self.phase_y).cos() * amp_y) as i32)
+            .collect();
+
         // 2. Scanline displacement mapping (nearest-neighbor backward lookup with edge clamping).
         for y in 0..height {
             let row_offset = y * width;
             // Horizontal displacement is uniform across the entire scanline `y`.
-            let disp_x = (y as f32 * freq_y + self.phase_x).sin() * amp_x;
+            let disp_x = ((y as f32 * freq_y + self.phase_x).sin() * amp_x) as i32;
 
             for x in 0..width {
-                // Vertical displacement depends on column `x`.
-                let disp_y = (x as f32 * freq_x + self.phase_y).cos() * amp_y;
-
-                let src_x = (x as i32 + disp_x as i32).clamp(0, w_i32 - 1) as usize;
-                let src_y = (y as i32 + disp_y as i32).clamp(0, h_i32 - 1) as usize;
+                let src_x = (x as i32 + disp_x).clamp(0, w_i32 - 1) as usize;
+                let src_y = (y as i32 + disp_y_lut[x]).clamp(0, h_i32 - 1) as usize;
 
                 dst_pixels[row_offset + x] = self.scratch[src_y * width + src_x];
             }

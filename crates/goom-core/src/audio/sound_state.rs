@@ -153,7 +153,7 @@ impl GoomSoundState {
             }
         }
 
-        let mut all_times_max = self.all_times_max as i32;
+        let mut all_times_max = (self.all_times_max as i32).max(1);
         if incvar > all_times_max {
             all_times_max = incvar;
             self.all_times_max = incvar as f32;
@@ -199,8 +199,8 @@ impl GoomSoundState {
             self.speedvar = 1.0;
         }
 
-        self.time_since_last_goom += 1;
-        self.time_since_last_big_goom += 1;
+        self.time_since_last_goom = self.time_since_last_goom.saturating_add(1);
+        self.time_since_last_big_goom = self.time_since_last_big_goom.saturating_add(1);
         self.cycle += 1;
 
         // 4. Beat detection (Big Goom & regular Goom).

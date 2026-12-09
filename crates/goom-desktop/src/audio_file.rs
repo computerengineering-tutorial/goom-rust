@@ -158,7 +158,35 @@ impl AudioFilePlayer {
     /// Tries to spawn a background system audio player (`pw-play`, `paplay`, `ffplay`,
     /// or `aplay` for `.wav`) so the user can hear the track while visualizing.
     fn start_audio_output(&mut self) {
+        self.start_audio_output_at(0.0);
+    }
+
+    /// Spawns a best-effort external audio playback process starting at `start_secs`.
+    ///
+    /// When `start_secs > 0.05`, prefers `ffplay -ss` so unpausing and seeking stay
+    /// synchronized with the decoded PCM cursor.
+    fn start_audio_output_at(&mut self, start_secs: f32) {
         self.stop_audio_output();
+
+        if start_secs > 0.05 {
+            if let Ok(child) = Command::new("ffplay")
+                .args([
+                    "-nodisp",
+                    "-autoexit",
+                    "-loglevel",
+                    "quiet",
+                    "-ss",
+                    &format!("{:.3}", start_secs),
+                ])
+                .arg(&self.file_path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                self.playback_proc = Some(child);
+                return;
+            }
+        }
 
         // Priority 1: pw-play (PipeWire)
         if let Ok(child) = Command::new("pw-play")
@@ -218,13 +246,14 @@ impl AudioFilePlayer {
         }
     }
 
-    /// Toggles between paused and playing states, stopping external audio output when paused.
+    /// Toggles between paused and playing states, stopping or resuming external audio output.
     pub fn toggle_pause(&mut self) {
         self.is_paused = !self.is_paused;
         if self.is_paused {
             self.stop_audio_output();
         } else {
             self.last_update = Instant::now();
+            self.start_audio_output_at(self.current_time_secs());
         }
     }
 
@@ -260,6 +289,9 @@ impl AudioFilePlayer {
         let new_frame = (self.current_frame as i64 + delta_frames).clamp(0, total_frames.saturating_sub(1));
         self.current_frame = new_frame as usize;
         self.last_update = Instant::now();
+        if !self.is_paused {
+            self.start_audio_output_at(self.current_time_secs());
+        }
     }
 
     /// Returns the display filename of the loaded track.

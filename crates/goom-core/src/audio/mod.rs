@@ -67,7 +67,13 @@ impl AudioProcessor {
         samples: &[f32],
         channels: usize,
     ) -> (SoundMetrics, SpectrumData) {
-        if channels == 1 {
+        if channels == 0 {
+            self.left.fill(0.0);
+            self.right.fill(0.0);
+            self.mono_mix.fill(0.0);
+            self.pcm_left.fill(0);
+            self.pcm_right.fill(0);
+        } else if channels == 1 {
             let count = samples.len().min(AUDIO_SAMPLE_LEN);
             for (i, &sample) in samples.iter().take(count).enumerate() {
                 let s = sample.clamp(-1.0, 1.0);
@@ -84,16 +90,16 @@ impl AudioProcessor {
             self.pcm_left[count..AUDIO_SAMPLE_LEN].fill(0);
             self.pcm_right[count..AUDIO_SAMPLE_LEN].fill(0);
         } else {
-            // Interleaved stereo: L, R, L, R...
-            let frame_count = (samples.len() / 2).min(AUDIO_SAMPLE_LEN);
+            // Interleaved multi-channel (>= 2): take first two channels (L, R).
+            let frame_count = (samples.len() / channels).min(AUDIO_SAMPLE_LEN);
             for i in 0..frame_count {
-                let l = samples[i * 2].clamp(-1.0, 1.0);
-                let r = samples[i * 2 + 1].clamp(-1.0, 1.0);
+                let l = samples[i * channels].clamp(-1.0, 1.0);
+                let r = samples[i * channels + 1].clamp(-1.0, 1.0);
                 self.left[i] = l;
                 self.right[i] = r;
                 self.mono_mix[i] = (l + r) * 0.5;
-                self.pcm_left[i] = (l * 32767.0).clamp(-32768.0, 32767.0) as i16;
-                self.pcm_right[i] = (r * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                self.pcm_left[i] = (l * 32768.0).clamp(-32768.0, 32767.0) as i16;
+                self.pcm_right[i] = (r * 32768.0).clamp(-32768.0, 32767.0) as i16;
             }
             self.left[frame_count..AUDIO_SAMPLE_LEN].fill(0.0);
             self.right[frame_count..AUDIO_SAMPLE_LEN].fill(0.0);
@@ -119,7 +125,13 @@ impl AudioProcessor {
     ) -> (SoundMetrics, SpectrumData) {
         /// Reciprocal of `32768.0` to normalize signed 16-bit PCM samples into `[-1.0, 1.0)`.
         const SCALE: f32 = 1.0 / 32768.0;
-        if channels == 1 {
+        if channels == 0 {
+            self.pcm_left.fill(0);
+            self.pcm_right.fill(0);
+            self.left.fill(0.0);
+            self.right.fill(0.0);
+            self.mono_mix.fill(0.0);
+        } else if channels == 1 {
             let count = samples.len().min(AUDIO_SAMPLE_LEN);
             for (i, &sample) in samples.iter().take(count).enumerate() {
                 self.pcm_left[i] = sample;
@@ -135,10 +147,10 @@ impl AudioProcessor {
             self.right[count..AUDIO_SAMPLE_LEN].fill(0.0);
             self.mono_mix[count..AUDIO_SAMPLE_LEN].fill(0.0);
         } else {
-            let frame_count = (samples.len() / 2).min(AUDIO_SAMPLE_LEN);
+            let frame_count = (samples.len() / channels).min(AUDIO_SAMPLE_LEN);
             for i in 0..frame_count {
-                let s0 = samples[i * 2];
-                let s1 = samples[i * 2 + 1];
+                let s0 = samples[i * channels];
+                let s1 = samples[i * channels + 1];
                 self.pcm_left[i] = s0;
                 self.pcm_right[i] = s1;
                 let l = s0 as f32 * SCALE;

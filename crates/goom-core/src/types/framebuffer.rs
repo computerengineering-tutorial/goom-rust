@@ -24,7 +24,9 @@ pub struct FrameBuffer {
 impl FrameBuffer {
     /// Create a new `FrameBuffer` of `width x height` filled with [`Pixel::BLACK`].
     pub fn new(width: usize, height: usize) -> Self {
-        let size = width * height;
+        let size = width
+            .checked_mul(height)
+            .expect("FrameBuffer dimensions overflow usize");
         Self {
             width,
             height,
@@ -64,9 +66,12 @@ impl FrameBuffer {
         if self.width == width && self.height == height {
             return;
         }
+        let size = width
+            .checked_mul(height)
+            .expect("FrameBuffer dimensions overflow usize");
         self.width = width;
         self.height = height;
-        self.pixels.resize(width * height, Pixel::BLACK);
+        self.pixels.resize(size, Pixel::BLACK);
     }
 
     /// Fill the entire framebuffer with a single color.

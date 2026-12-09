@@ -103,9 +103,9 @@ fn load_via_symphonia(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::
 /// Decodes an audio file into 44.1 kHz stereo `i16` PCM samples by spawning `ffmpeg`.
 fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let output = std::process::Command::new("ffmpeg")
+        .arg("-i")
+        .arg(path)
         .args([
-            "-i",
-            path.to_str().unwrap(),
             "-f",
             "s16le",
             "-ac",
@@ -134,10 +134,12 @@ fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Err
 
 /// Searches candidate workspace paths for `song.m4a` and returns the first existing path.
 fn find_song_file() -> PathBuf {
+    if let Some(env_path) = std::env::var_os("GOOM_SONG_PATH") {
+        return PathBuf::from(env_path);
+    }
     let candidates = [
         PathBuf::from("song.m4a"),
         PathBuf::from("../../song.m4a"),
-        PathBuf::from("/home/jenil-sheth/Documents/goom-rust/song.m4a"),
     ];
     for c in &candidates {
         if c.exists() {
@@ -155,11 +157,13 @@ fn test_benchmark_song_m4a_pixel_by_pixel() {
     println!("========================================================================================");
 
     let song_path = find_song_file();
-    assert!(
-        song_path.exists(),
-        "song.m4a file not found at {:?}",
-        song_path
-    );
+    if !song_path.exists() {
+        eprintln!(
+            "Skipping test_benchmark_song_m4a_pixel_by_pixel: optional asset {:?} not found (set GOOM_SONG_PATH to run)",
+            song_path
+        );
+        return;
+    }
 
     println!("  [1/4] Decoding '{}' ...", song_path.display());
     let t_decode = Instant::now();
@@ -241,7 +245,7 @@ fn test_benchmark_song_m4a_pixel_by_pixel() {
                 c_goom,
                 &audio_pcm,
                 0,
-                30.0,
+                0.0,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
@@ -376,4 +380,9 @@ fn test_benchmark_song_m4a_pixel_by_pixel() {
     println!("    ✅ Frame 0 exact pixel parity verified: {:.2}%", best_frame.1);
     println!("    ✅ Real audio PCM ingestion and state machine transition verified");
     println!("========================================================================================\n");
+
+    let active_overlap_pct = (cumulative_active_overlap as f64 / cumulative_c_active.max(1) as f64) * 100.0;
+    assert!(best_frame.1 >= 99.9, "Best frame exact match {}% < 99.9%", best_frame.1);
+    assert!(avg_perceptual_pct >= 88.0, "600-frame perceptual match {}% < 88%", avg_perceptual_pct);
+    assert!(active_overlap_pct >= 99.0, "Active pixel overlap {}% < 99%", active_overlap_pct);
 }

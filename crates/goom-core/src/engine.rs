@@ -25,11 +25,11 @@
 
 use crate::audio::{AudioProcessor, SoundMetrics, SpectrumData, NUM_BANDS};
 use crate::draw::draw_disc;
-use crate::types::{FrameBuffer, GoomRandom, Pixel};
+use crate::types::{FrameBuffer, GlibcRandom, GoomRandom, Pixel};
 use crate::visuals::{
     feedback::{
         AMULETTE_MODE, CRYSTAL_BALL_MODE, HYPERCOS1_MODE, HYPERCOS2_MODE, NORMAL_MODE,
-        SCRUNCH_MODE, SPEEDWAY_MODE, WATER_MODE, WAVE_MODE, YONLY_MODE,
+        SCRUNCH_MODE, SPEEDWAY_MODE, WATER_MODE, WAVE_MODE, YONLY_MODE, ZoomFilterConfig,
     },
     lines::{get_c_color, LineMode},
     FeedbackFilter, GoomLines, IfsFractal, SceneMode, SceneSequencer, Starfield,
@@ -166,6 +166,12 @@ pub struct GoomEngine {
     pub flash_factor: f32,
     /// Active zoom vector-field mode constant (e.g. `NORMAL_MODE`, `WAVE_MODE`, `AMULETTE_MODE`).
     pub zoom_mode: u8,
+    /// Persistent zoom morph step increment (`switchIncr` in C `PluginInfo`).
+    pub switch_incr: i32,
+    /// Persistent zoom morph multiplier (`switchMult` in C `PluginInfo`).
+    pub switch_mult: f32,
+    /// Libc-equivalent PRNG used for `goom_core.c:369` (`rand() % 5`) without desyncing `grandom`.
+    libc_rng: GlibcRandom,
 }
 
 impl GoomEngine {
@@ -247,6 +253,9 @@ impl GoomEngine {
             line_mode: 80,
             flash_factor: 0.0,
             zoom_mode: NORMAL_MODE,
+            switch_incr: 0x7f,
+            switch_mult: 1.0,
+            libc_rng: GlibcRandom::new(seed as u32),
         }
     }
 
@@ -342,8 +351,11 @@ impl GoomEngine {
     /// Generate a deterministic pseudo-random `u32` in `[0, max)` using `self.grandom`.
     #[inline(always)]
     pub fn rand_u32(&mut self, max: u32) -> u32 {
-        if max == 0 { return 0; }
-        self.grandom.irand(max as i32) as u32
+        if max == 0 {
+            return 0;
+        }
+        let clamped = (max as u64).min(i32::MAX as u64) as i32;
+        self.grandom.irand(clamped) as u32
     }
 
     /// Chooses a new oscilloscope line mode matching C `choose_a_goom_line` (`goom_core.c:778`).
@@ -691,7 +703,7 @@ impl GoomEngine {
             self.lockvar = 50;
             let newvit = (STOP_SPEED as f32 + 1.0 - 3.5 * (sound_speed * 60.0 + 1.0).log10()) as i32;
 
-            if self.feedback.reverse && (self.cycle % 13 == 0) && (self.rand_u32(5) == 0) {
+            if self.feedback.reverse && (self.cycle % 13 == 0) && (self.libc_rng.random() % 5 == 0) {
                 self.feedback.reverse = false;
                 self.vitesse = STOP_SPEED - 2;
                 self.lockvar = 75;
@@ -750,7 +762,7 @@ impl GoomEngine {
                 }
                 9 => {
                     self.feedback.v_plane_effect = 5 + (self.rand_u32(8) as i32);
-                    self.feedback.h_plane_effect = -self.feedback.h_plane_effect;
+                    self.feedback.h_plane_effect = -self.feedback.v_plane_effect;
                 }
                 13 => {
                     self.feedback.h_plane_effect = 0;
@@ -801,12 +813,20 @@ impl GoomEngine {
                     self.lockvar += 50;
                     config_changed = true;
                 }
+
+                if self.lockvar > 150 {
+                    self.switch_incr = 0x7f;
+                    self.switch_mult = 1.0;
+                }
             }
 
             // Mega-lent mode (rare ultra-slow drift in C: goom_core.c:500)
             if self.rand_u32(700) == 0 {
                 self.vitesse = STOP_SPEED - 1;
+                self.goomvar = 1;
                 self.lockvar += 50;
+                self.switch_incr = 0x7f;
+                self.switch_mult = 1.0;
                 config_changed = true;
             }
         }
@@ -824,34 +844,29 @@ impl GoomEngine {
             config_changed = true;
         }
 
-        // --- 5. Apply Zoom Config Morphing ---
+        // --- 5. Apply Zoom Config Morphing (matches goom_core.c:560-590) ---
         if config_changed {
             self.cycles_since_last_change = 0;
-            let mut switch_incr = 127;
+            self.switch_incr = 0x7f;
             let dif = (self.vitesse - self.previous_zoom_speed).abs();
             if dif > 2 {
-                switch_incr *= (dif + 2) / 2;
+                self.switch_incr *= (dif + 2) / 2;
             }
             self.previous_zoom_speed = self.vitesse;
+            self.switch_mult = 1.0;
 
-            self.feedback.update_zoom_config(
-                self.zoom_mode,
-                self.vitesse,
-                self.feedback.reverse,
-                self.feedback.middle_x,
-                self.feedback.middle_y,
-                self.feedback.h_plane_effect,
-                self.feedback.v_plane_effect,
-                self.feedback.noisify,
-                self.feedback.wave_effect,
-                self.feedback.hypercos_effect,
-                switch_incr,
-            );
+            if is_goom_beat && self.audio.sound_state.total_gooms < 2 {
+                self.switch_incr = 0;
+                self.switch_mult = 29.0 / 30.0;
+            }
+        } else if self.cycles_since_last_change > TIME_BTW_CHG {
+            config_changed = true;
+            self.cycles_since_last_change = 0;
         } else {
             self.cycles_since_last_change += 1;
         }
 
-        // --- 6. 4-Tap Bilinear Sub-pixel Zoom Transform (`c_zoom`) ---
+        // --- 6. 4-Tap Bilinear Sub-pixel Zoom Transform (`c_zoom` / `zoomFilterFastRGB`) ---
         if self.cycle == 0 {
             // C filters.c:590 calls generateTheWaterFXHorizontalDirectionBuffer on first zoomFilterFastRGB:
             self.feedback.generate_water_fx_buffer(&mut self.grandom);
@@ -866,7 +881,29 @@ impl GoomEngine {
             src_slice[w * h - w] = Pixel::BLACK;
             src_slice[w * h - 1] = Pixel::BLACK;
         }
-        self.feedback.apply_bilinear(&self.buf_src, &mut self.buf_dst);
+        let zf_cfg = if config_changed {
+            Some(ZoomFilterConfig {
+                mode: self.zoom_mode,
+                vitesse: self.vitesse,
+                reverse: self.feedback.reverse,
+                middle_x: self.feedback.middle_x,
+                middle_y: self.feedback.middle_y,
+                h_plane: self.feedback.h_plane_effect,
+                v_plane: self.feedback.v_plane_effect,
+                noisify: self.feedback.noisify,
+                wave_effect: self.feedback.wave_effect,
+                hypercos_effect: self.feedback.hypercos_effect,
+            })
+        } else {
+            None
+        };
+        self.feedback.step_zoom_filter(
+            &self.buf_src,
+            &mut self.buf_dst,
+            zf_cfg,
+            self.switch_incr,
+            self.switch_mult,
+        );
 
         // --- 7. Tentacles 3D Double-Buffered Trails (always updated matching C tentacles_fx.apply) ---
         let state = GOOM_STATES[self.cur_state_idx];
@@ -892,8 +929,8 @@ impl GoomEngine {
                 1 => LineMode::Horizontal,
                 _ => LineMode::Vertical,
             };
-            self.lines.line1.switch_to(line_mode, param1, amp, Pixel::BLACK);
-            self.lines.line2.switch_to(line_mode, param2, amp, Pixel::BLACK);
+            self.lines.line1.switch_to(line_mode, param1, amp, get_c_color(6));
+            self.lines.line2.switch_to(line_mode, param2, amp, get_c_color(6));
             self.stop_lines &= 0x0fff;
         }
 
@@ -922,8 +959,8 @@ impl GoomEngine {
                 if self.stop_lines != 0 {
                     self.stop_lines -= 1;
                     if self.rand_u32(2) != 0 {
-                        c1 = Pixel::BLACK;
-                        c2 = Pixel::BLACK;
+                        c1 = get_c_color(6);
+                        c2 = get_c_color(6);
                     }
                 }
 
@@ -959,8 +996,8 @@ impl GoomEngine {
                 if self.stop_lines != 0 {
                     self.stop_lines -= 1;
                     if self.rand_u32(2) != 0 {
-                        c1 = Pixel::BLACK;
-                        c2 = Pixel::BLACK;
+                        c1 = get_c_color(6);
+                        c2 = get_c_color(6);
                     }
                 }
                 let line_mode = match mode {
@@ -1021,7 +1058,7 @@ impl GoomEngine {
                     4 => Pixel::from_rgba(40, 180, 255, 220),
                     _ => Pixel::from_rgba(180, 60, 255, 220),
                 };
-                draw_disc(&mut self.buf_dst, x, base_y, radius, color);
+                draw_disc(&mut self.buf_out, x, base_y, radius, color);
             }
         }
     }

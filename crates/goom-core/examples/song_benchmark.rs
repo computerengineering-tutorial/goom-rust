@@ -157,10 +157,12 @@ fn main() {
     }
 
     let song_path = custom_path.unwrap_or_else(|| {
+        if let Some(env_path) = std::env::var_os("GOOM_SONG_PATH") {
+            return PathBuf::from(env_path);
+        }
         let candidates = [
             PathBuf::from("song.m4a"),
             PathBuf::from("../../song.m4a"),
-            PathBuf::from("/home/jenil-sheth/Documents/goom-rust/song.m4a"),
         ];
         for c in &candidates {
             if c.exists() {
