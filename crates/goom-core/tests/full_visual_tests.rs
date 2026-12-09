@@ -1,9 +1,13 @@
+//! Integration tests for 3D projection, `Tentacles3d`, `IfsFractal`, `WaterDistortion`,
+//! `SceneSequencer` transitions, and full-engine per-scene rendering performance.
+
 use goom_core::{
     FrameBuffer, GoomEngine, IfsFractal, Pixel, SceneMode, SceneSequencer, SoundMetrics,
     Tentacles3d, Vec3, WaterDistortion, AUDIO_SAMPLE_LEN,
 };
 use std::f32::consts::PI;
 
+/// Verifies `Vec3::project_perspective` screen-center mapping, off-axis quadrant projection, and near-plane rejection for `z <= 2.0`.
 #[test]
 fn test_3d_perspective_projection() {
     let width = 320;
@@ -34,6 +38,7 @@ fn test_3d_perspective_projection() {
     );
 }
 
+/// Verifies `Tentacles3d::update_and_render` draws wireframe ribbon pixels onto the framebuffer.
 #[test]
 fn test_tentacles3d_rendering() {
     let mut fb = FrameBuffer::new(200, 200);
@@ -67,6 +72,7 @@ fn test_tentacles3d_rendering() {
     );
 }
 
+/// Verifies `IfsFractal::update_and_render` draws attractor flame pixels onto the framebuffer.
 #[test]
 fn test_ifs_fractal_flames_rendering() {
     let mut fb = FrameBuffer::new(200, 200);
@@ -95,6 +101,7 @@ fn test_ifs_fractal_flames_rendering() {
     );
 }
 
+/// Verifies `WaterDistortion::apply` runs multiple frames without out-of-bounds panics.
 #[test]
 fn test_water_distortion_bounds() {
     let mut fb = FrameBuffer::new(100, 100);
@@ -122,6 +129,7 @@ fn test_water_distortion_bounds() {
     }
 }
 
+/// Verifies `SceneSequencer` advances from `NeonHighway` to `CyberTentacles` after 750 frames and transitions to `MysticIFS` on a Big Goom event.
 #[test]
 fn test_scene_sequencer_transitions() {
     let mut sequencer = SceneSequencer::new();
@@ -168,6 +176,7 @@ fn test_scene_sequencer_transitions() {
     assert_eq!(sequencer.current_scene(), SceneMode::MysticIFS);
 }
 
+/// Benchmarks 30 frames for each `SceneMode` at 320x240 and asserts each averages under 25 ms per frame.
 #[test]
 fn test_full_engine_all_scenes_performance() {
     let mut engine = GoomEngine::new(320, 240, 44100.0);

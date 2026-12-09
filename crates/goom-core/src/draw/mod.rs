@@ -1,11 +1,20 @@
+//! Low-level 2D additive-blended rasterization primitives for [`FrameBuffer`].
+//!
+//! All primitives in this module use saturating additive blending ([`Pixel::blend_add`])
+//! so overlapping lines, particles, and glow discs accumulate luminosity smoothly without
+//! integer wrap-around.
+
 use crate::types::{FrameBuffer, Pixel};
 
-/// Draws a single point with additive blending.
+/// Draws a single point at `(x, y)` with saturating additive blending.
+///
+/// Silently ignores out-of-bounds coordinates (`x < 0`, `y < 0`, `x >= width`, `y >= height`).
 #[inline(always)]
 pub fn draw_point(fb: &mut FrameBuffer, x: i32, y: i32, color: Pixel) {
     if x >= 0 && (x as usize) < fb.width() && y >= 0 && (y as usize) < fb.height() {
         let ux = x as usize;
         let uy = y as usize;
+        // SAFETY: `ux < fb.width()` and `uy < fb.height()` were just verified above.
         let existing = unsafe { fb.get_unchecked(ux, uy) };
         let blended = existing.blend_add(color);
         unsafe { fb.set_unchecked(ux, uy, blended) };
@@ -14,6 +23,16 @@ pub fn draw_point(fb: &mut FrameBuffer, x: i32, y: i32, color: Pixel) {
 
 /// Draws a line faithfully matching Goom 2k4 C `draw_line` from `drawmethods.c`
 /// with exact fixed-point (16:16) DDA and saturating additive blend.
+///
+/// # Algorithm
+/// 1. **Bounds guard**: Rejects the entire segment if either endpoint lies outside
+///    `[0, width) x [0, height)` (no viewport clipping, matching C `drawmethods.c`).
+/// 2. **Left-to-right normalization**: Swaps `(x1, y1)` and `(x2, y2)` if `x1 > x2` so `dx >= 0`.
+/// 3. **Axis-aligned fast paths**: Handles vertical (`dx == 0`) and horizontal (`dy == 0`) lines
+///    by stepping directly along the row-major pixel slice.
+/// 4. **16.16 Fixed-Point DDA**: Splits into 4 octants (`y2 > y1` vs `y2 <= y1`, steep vs shallow)
+///    and steps along the major axis while accumulating the minor-axis coordinate in `16.16`
+///    fixed-point (`step = (minor << 16) / major`, integer coordinate `coord >> 16`).
 pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mut y2: i32, color: Pixel) {
     let screenx = fb.width() as i32;
     let screeny = fb.height() as i32;
@@ -24,6 +43,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
 
     let mut dx = x2 - x1;
     let mut dy = y2 - y1;
+    // Normalize so x1 <= x2 (dx >= 0), reducing 8 octants to 4.
     if x1 > x2 {
         std::mem::swap(&mut x1, &mut x2);
         std::mem::swap(&mut y1, &mut y2);
@@ -33,7 +53,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
 
     let pixels = fb.as_mut_slice();
 
-    // Vertical line
+    // Vertical line (dx == 0): stride by `screenx` per row.
     if dx == 0 {
         if y1 < y2 {
             let mut idx = (screenx * y1 + x1) as usize;
@@ -51,7 +71,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
         return;
     }
 
-    // Horizontal line
+    // Horizontal line (dy == 0): stride by 1 per column.
     if dy == 0 {
         if x1 < x2 {
             let mut idx = (screenx * y1 + x1) as usize;
@@ -70,7 +90,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
     }
 
     if y2 > y1 {
-        // Steep
+        // Steep downward (+y): step y by 1, advance x in 16.16 fixed-point.
         if dy > dx {
             let step_dx = (dx << 16) / dy;
             let mut x = x1 << 16;
@@ -81,7 +101,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
                 x += step_dx;
             }
         } else {
-            // Shallow
+            // Shallow downward (+y): step x by 1, advance y in 16.16 fixed-point.
             let step_dy = (dy << 16) / dx;
             let mut y = y1 << 16;
             for x in x1..=x2 {
@@ -92,7 +112,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
             }
         }
     } else {
-        // Steep
+        // Steep upward (-y): step y by -1, advance x in 16.16 fixed-point.
         if -dy > dx {
             let step_dx = (dx << 16) / -dy;
             let mut x = (x1 + 1) << 16;
@@ -105,7 +125,7 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
                 y -= 1;
             }
         } else {
-            // Shallow
+            // Shallow upward (-y): step x by 1, advance y in 16.16 fixed-point (negative step_dy).
             let step_dy = (dy << 16) / dx;
             let mut y = y1 << 16;
             for x in x1..=x2 {
@@ -118,7 +138,12 @@ pub fn draw_line(fb: &mut FrameBuffer, mut x1: i32, mut y1: i32, mut x2: i32, mu
     }
 }
 
-/// Draws a filled disc with additive blending.
+/// Draws a filled glow disc centered at `(cx, cy)` with radius `radius` and additive blending.
+///
+/// Pixels within the circle `dx^2 + dy^2 <= radius^2` are shaded with a quadratic radial
+/// falloff `1.0 - (dist_sq / r_sq)` applied to the RGB channels via [`Pixel::scale_rgb`],
+/// producing a bright center that tapers smoothly to black at the perimeter.
+/// If `radius <= 0`, falls back to [`draw_point`].
 pub fn draw_disc(fb: &mut FrameBuffer, cx: i32, cy: i32, radius: i32, color: Pixel) {
     if radius <= 0 {
         draw_point(fb, cx, cy, color);
@@ -131,6 +156,7 @@ pub fn draw_disc(fb: &mut FrameBuffer, cx: i32, cy: i32, radius: i32, color: Pix
 
     for y in min_y..=max_y {
         let dy = y - cy;
+        // Exact horizontal span of the circle at scanline `y`: |dx| <= sqrt(r^2 - dy^2).
         let dx_max = ((r_sq - dy * dy) as f32).sqrt() as i32;
         let min_x = (cx - dx_max).max(0);
         let max_x = (cx + dx_max).min(fb.width() as i32 - 1);

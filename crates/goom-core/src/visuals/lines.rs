@@ -1,9 +1,31 @@
+//! Dual-channel stereo waveform oscilloscope line renderer.
+//!
+//! This module is a faithful port of Goom 2k4's `lines.c`. It renders two
+//! independent, smoothly morphing oscilloscope waveforms (`line1` for Left,
+//! `line2` for Right) driven by 512-sample audio buffers (`AUDIO_SAMPLE_LEN`):
+//!
+//! - **Baseline Morphing (`SingleLine`)**: Each line stores `points` (current)
+//!   and `points_target` (goal) across three geometric topologies: `Horizontal`,
+//!   `Vertical`, and `Circle`. Every frame, vertices ease `1/40` of the way
+//!   toward `points_target`, colors ease `1/64` via `(c1 * 63 + c2) >> 6`, and
+//!   amplitude eases `1/100`.
+//! - **Normal-Vector Audio Displacement**: Each vertex carries a normal `angle`
+//!   (`PI/2` for horizontal, `0` for vertical, radial `2π*i/N` for circle).
+//!   16-bit PCM samples (`[-32768, 32767]`) displace each vertex along `(cos(angle),
+//!   sin(angle)) / 1000.0 * amplitude`.
+//! - **Logarithmic Brightness Pulse (`lighten` / `lightencolor`)**: Line color
+//!   intensity is modulated by `val * log10(power) / 2.0`, where `power`
+//!   oscillates between `1.1` and `17.5`.
+
 use crate::audio::sound_state::{SoundMetrics, AUDIO_SAMPLE_LEN};
 use crate::draw::draw_line;
 use crate::types::{FrameBuffer, GoomRandom, Pixel};
 use std::f32::consts::PI;
 
 /// Exact Goom 2k4 logarithmic lighten transfer function (from `lines.c:16-30`).
+///
+/// Scales an 8-bit channel `value` by `log10(power) / 2.0` and clamps to `[0, 255]`.
+/// For `power` in `[1.1, 17.5]`, the multiplier ranges from `~0.02` to `~0.62`.
 #[inline(always)]
 pub fn lighten(value: u8, power: f32) -> u8 {
     let val = value as f32;
@@ -22,7 +44,8 @@ pub fn lighten(value: u8, power: f32) -> u8 {
     }
 }
 
-/// Applies logarithmic lightening to RGB components of a pixel (from `lines.c:32-40`).
+/// Applies logarithmic lightening to RGB components of a pixel (from `lines.c:32-40`),
+/// preserving the original alpha channel.
 #[inline(always)]
 pub fn lightencolor(col: Pixel, power: f32) -> Pixel {
     let r = lighten(col.r(), power);
@@ -32,6 +55,9 @@ pub fn lightencolor(col: Pixel, power: f32) -> Pixel {
 }
 
 /// Goom 2k4 7-color palette modes (from `lines.c:getcouleur`).
+///
+/// Indices `0..=5` form complementary pairs around `5 - mode` (e.g. `0` Red-Orange
+/// pairs with `5` Deep Blue); any other value returns `GML_BLACK` (`(16, 16, 16)`).
 pub fn get_c_color(mode: i32) -> Pixel {
     match mode {
         0 => Pixel::from_rgba(230, 120, 18, 255), // GML_RED
@@ -47,19 +73,28 @@ pub fn get_c_color(mode: i32) -> Pixel {
 /// Morphological baseline mode of the waveform oscilloscope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineMode {
+    /// Horizontal scanline waveform with vertical audio displacement (`angle = PI / 2`).
     Horizontal = 0,
+    /// Vertical column waveform with horizontal audio displacement (`angle = 0.0`).
     Vertical = 1,
+    /// Closed circular ring waveform with radial audio displacement (`angle = 2π * i / N`).
     Circle = 2,
 }
 
+/// A single baseline vertex on an oscilloscope [`SingleLine`], storing its anchor
+/// position and normal displacement angle.
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {
+    /// Anchor X coordinate in screen pixels.
     pub x: f32,
+    /// Anchor Y coordinate in screen pixels.
     pub y: f32,
+    /// Normal displacement angle in radians (`cos(angle)` for X, `sin(angle)` for Y).
     pub angle: f32,
 }
 
 impl Default for Vertex {
+    /// Returns a zero-initialized line vertex at `(0.0, 0.0)` with `0.0` angle.
     fn default() -> Self {
         Self {
             x: 0.0,
@@ -69,23 +104,35 @@ impl Default for Vertex {
     }
 }
 
-/// A single Goom oscilloscope line with smooth geometry and color interpolation.
+/// A single Goom oscilloscope line with smooth geometry, amplitude, and color interpolation.
 #[derive(Debug, Clone)]
 pub struct SingleLine {
+    /// Current interpolated baseline vertices (`AUDIO_SAMPLE_LEN` points).
     points: [Vertex; AUDIO_SAMPLE_LEN],
+    /// Target baseline vertices toward which `points` eases by `1/40` per frame.
     points_target: [Vertex; AUDIO_SAMPLE_LEN],
+    /// Active geometric topology (`Horizontal`, `Vertical`, or `Circle`).
     mode: LineMode,
+    /// Current interpolated RGBA color.
     color: Pixel,
+    /// Target RGBA color toward which `color` eases by `1/64` per frame.
     color_target: Pixel,
+    /// Current audio displacement scale multiplier.
     amplitude: f32,
+    /// Target audio displacement scale multiplier toward which `amplitude` eases by `1/100` per frame.
     amplitude_target: f32,
+    /// Current logarithmic brightness parameter (`1.1..=17.5`) passed to [`lightencolor`].
     power: f32,
+    /// Per-frame step added to `power` (reverses sign at `1.1` and `17.5`).
     powinc: f32,
+    /// Current target framebuffer width in pixels.
     screen_width: usize,
+    /// Current target framebuffer height in pixels.
     screen_height: usize,
 }
 
 impl SingleLine {
+    /// Creates a new [`SingleLine`] initialized to `mode` and `color` for `(width, height)`.
     pub fn new(width: usize, height: usize, mode: LineMode, color: Pixel) -> Self {
         let mut points = [Vertex::default(); AUDIO_SAMPLE_LEN];
         let mut points_target = [Vertex::default(); AUDIO_SAMPLE_LEN];
@@ -107,12 +154,15 @@ impl SingleLine {
         }
     }
 
+    /// Updates the stored screen dimensions and regenerates `points_target` for the current `mode`.
     pub fn resize(&mut self, width: usize, height: usize) {
         self.screen_width = width;
         self.screen_height = height;
         Self::generate_geometry(width, height, self.mode, 0.0, &mut self.points_target);
     }
 
+    /// Sets a new target `mode`, geometry `param` (Y/X offset or circle radius; `0.0` uses defaults),
+    /// `amplitude`, and `color`, regenerating `points_target` for smooth morphing.
     pub fn switch_to(&mut self, mode: LineMode, param: f32, amplitude: f32, color: Pixel) {
         self.mode = mode;
         self.amplitude_target = amplitude;
@@ -126,6 +176,10 @@ impl SingleLine {
         );
     }
 
+    /// Populates `target` with `AUDIO_SAMPLE_LEN` baseline vertices for `mode` within `(rx, ry)`.
+    ///
+    /// When `param > 0.0`, it overrides the Y baseline (`Horizontal`), X baseline (`Vertical`),
+    /// or circle radius (`Circle`); otherwise centered defaults are used.
     fn generate_geometry(
         rx: usize,
         ry: usize,
@@ -167,6 +221,8 @@ impl SingleLine {
         }
     }
 
+    /// Advances geometry (`1/40`), color (`1/64`), amplitude (`1/100`), and deterministic
+    /// brightness pulse (`power` in `[1.1, 17.5]`, `powinc = ±0.05`) by one frame.
     pub fn update(&mut self) {
         // 1/40th smooth step towards target geometry (exact Goom 2k4 rate)
         for (cur, target) in self.points.iter_mut().zip(&self.points_target) {
@@ -196,6 +252,8 @@ impl SingleLine {
         }
     }
 
+    /// Advances geometry, color, amplitude, and randomized brightness pulse (`powinc`
+    /// sampled via `grandom` at bounce boundaries `1.1` and `17.5`) by one frame.
     pub fn update_with_rand(&mut self, grandom: &mut GoomRandom) {
         // 1/40th smooth step towards target geometry (exact Goom 2k4 rate)
         for (cur, target) in self.points.iter_mut().zip(&self.points_target) {
@@ -225,10 +283,12 @@ impl SingleLine {
         }
     }
 
-    /// Draws line from 16-bit PCM audio with exact Goom 2k4 C trigonometry and lightening.
+    /// Draws line from 16-bit PCM audio with exact Goom 2k4 C trigonometry and lightening,
+    /// then calls [`SingleLine::update`].
     pub fn draw_pcm(&mut self, fb: &mut FrameBuffer, data: &[i16; AUDIO_SAMPLE_LEN]) {
         let active_color = lightencolor(self.color, self.power);
         let pt0 = &self.points[0];
+        // Scale 16-bit PCM (`±32768`) by `1/1000` along the vertex normal (`±32.7` px at `amplitude = 1.0`).
         let cosa0 = pt0.angle.cos() / 1000.0;
         let sina0 = pt0.angle.sin() / 1000.0;
         let mut x1 = (pt0.x + cosa0 * self.amplitude * (data[0] as f32)) as i32;
@@ -246,6 +306,7 @@ impl SingleLine {
             y1 = y2;
         }
 
+        // Close the loop between the last and first sample in Circle mode.
         if self.mode == LineMode::Circle {
             let first_x = (pt0.x + cosa0 * self.amplitude * (data[0] as f32)) as i32;
             let first_y = (pt0.y + sina0 * self.amplitude * (data[0] as f32)) as i32;
@@ -255,6 +316,7 @@ impl SingleLine {
         self.update();
     }
 
+    /// Draws line from 16-bit PCM audio and advances state via [`SingleLine::update_with_rand`].
     pub fn draw_pcm_with_rand(
         &mut self,
         fb: &mut FrameBuffer,
@@ -289,7 +351,7 @@ impl SingleLine {
         self.update_with_rand(grandom);
     }
 
-    /// Draws line from float audio samples ([-1.0, 1.0]).
+    /// Draws line from normalized float audio samples (`[-1.0, 1.0]`) by converting to 16-bit PCM.
     pub fn draw(&mut self, fb: &mut FrameBuffer, samples: &[f32; AUDIO_SAMPLE_LEN]) {
         let mut pcm = [0i16; AUDIO_SAMPLE_LEN];
         for i in 0..AUDIO_SAMPLE_LEN {
@@ -300,19 +362,29 @@ impl SingleLine {
 }
 
 /// Dual-Channel Stereo Oscilloscope System (faithful port of Goom 2k4's `lines.c`).
+///
 /// Powers two independent lines driven by Left and Right stereo audio channels.
 pub struct GoomLines {
+    /// Left-channel oscilloscope line.
     pub line1: SingleLine,
+    /// Right-channel oscilloscope line.
     pub line2: SingleLine,
+    /// Current framebuffer width in pixels.
     screen_width: usize,
+    /// Current framebuffer height in pixels.
     screen_height: usize,
+    /// Frame counter used for periodic random line-mode transitions.
     cycle: u32,
+    /// Reserved duration parameter for line mode timing.
     _line_duration: u32,
+    /// Reserved countdown timer for line mode switching.
     _line_mode_timer: i32,
+    /// Internal 64-bit LCG state for [`GoomLines::rand_u32`].
     rng_state: u64,
 }
 
 impl GoomLines {
+    /// Creates a new [`GoomLines`] stereo oscilloscope for `(width, height)` in `Horizontal` mode.
     pub fn new(width: usize, height: usize) -> Self {
         let color1 = get_c_color(0); // GML_RED (Left)
         let color2 = get_c_color(5); // GML_BLEU (Right)
@@ -329,6 +401,7 @@ impl GoomLines {
         }
     }
 
+    /// Resizes both stereo lines to `(width, height)`.
     pub fn resize(&mut self, width: usize, height: usize) {
         self.screen_width = width;
         self.screen_height = height;
@@ -336,16 +409,20 @@ impl GoomLines {
         self.line2.resize(width, height);
     }
 
+    /// Returns the active [`LineMode`] of the primary oscilloscope line (`line1`).
     pub fn mode(&self) -> LineMode {
         self.line1.mode
     }
 
+    /// Manually switches both lines to `mode`, assigning `color` to `line1` and its
+    /// RGB inverse (`255 - c`) to `line2`.
     pub fn switch_mode(&mut self, mode: LineMode, color: Pixel) {
         self.line1.switch_to(mode, 0.0, 1.0, color);
         let color2 = Pixel::from_rgba(255 - color.r(), 255 - color.g(), 255 - color.b(), 255);
         self.line2.switch_to(mode, 0.0, 1.0, color2);
     }
 
+    /// Advances the internal 64-bit LCG and returns a pseudo-random `u32` in `0..max`.
     fn rand_u32(&mut self, max: u32) -> u32 {
         if max == 0 { return 0; }
         self.rng_state = self.rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -353,6 +430,10 @@ impl GoomLines {
     }
 
     /// On beat drops or timer expiration, randomly picks new complementary line modes (`choose_a_goom_line`).
+    ///
+    /// When `is_goom` is true, both lines are centered (or nested concentric circles) with
+    /// boosted amplitude (`1.5`–`1.8`); otherwise they are split to symmetric `1/7` and `6/7`
+    /// screen offsets with `amplitude = 1.0`.
     pub fn choose_a_goom_line(&mut self, is_goom: bool) {
         let mode_id = self.rand_u32(3);
         let mode = match mode_id {
@@ -396,7 +477,8 @@ impl GoomLines {
         self.line2.switch_to(mode, param2, amp, c2);
     }
 
-    /// Renders stereo lines from 16-bit PCM: Left on `line1`, Right on `line2`.
+    /// Renders stereo lines from 16-bit PCM: Left on `line1`, Right on `line2`,
+    /// triggering [`GoomLines::choose_a_goom_line`] on beats or every 120-frame interval.
     pub fn update_and_render_stereo_pcm(
         &mut self,
         fb: &mut FrameBuffer,
@@ -414,7 +496,8 @@ impl GoomLines {
         self.line2.draw_pcm(fb, right);
     }
 
-    /// Renders stereo lines from 16-bit PCM driven by C Goom's authentic PRNG.
+    /// Renders stereo lines from 16-bit PCM driven by C Goom's authentic PRNG (`grandom`),
+    /// synchronizing `line2.power` to `line1.power` before drawing.
     pub fn update_and_render_stereo_pcm_with_rand(
         &mut self,
         fb: &mut FrameBuffer,
@@ -427,7 +510,8 @@ impl GoomLines {
         self.line2.draw_pcm_with_rand(fb, right, grandom);
     }
 
-    /// Renders stereo lines: Left channel on `line1`, Right channel on `line2`.
+    /// Renders stereo lines from float samples (`[-1.0, 1.0]`): Left channel on `line1`,
+    /// Right channel on `line2`.
     pub fn update_and_render_stereo(
         &mut self,
         fb: &mut FrameBuffer,
@@ -445,7 +529,7 @@ impl GoomLines {
         self.line2.draw(fb, right);
     }
 
-    /// Fallback for mono compatibility
+    /// Fallback for mono compatibility; routes `samples` to both Left and Right lines.
     pub fn update_and_render(
         &mut self,
         fb: &mut FrameBuffer,

@@ -1,19 +1,32 @@
+//! C-vs-Rust parity tests for oscilloscope lines (`lines.c` vs `goom_core::visuals::lines`),
+//! covering `lighten`, `lightencolor`, color palettes, and `SingleLine` rendering.
+
 use goom_core::{FrameBuffer, Pixel};
 use goom_core::visuals::lines::{get_c_color, lighten, lightencolor, LineMode, SingleLine};
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// C reference wrapper for `lighten(val, power)`.
     fn c_test_lighten(val: u8, power: f32) -> u8;
+    /// C reference wrapper for `lightencolor(col, power)`.
     fn c_test_lightencolor(col: u32, power: f32) -> u32;
+    /// Allocates and initializes a C `GMLine` oscilloscope instance.
     fn goom_lines_init(goomInfo: *mut std::ffi::c_void, col: i32) -> *mut std::ffi::c_void;
+    /// Frees a C `GMLine` oscilloscope instance.
     fn goom_lines_free(lines: *mut *mut std::ffi::c_void);
+    /// Updates the viewport resolution of a C `GMLine` instance.
     fn goom_lines_set_res(lines: *mut std::ffi::c_void, width: i32, height: i32);
+    /// Switches a C `GMLine` instance to a new mode and amplitude.
     fn goom_lines_switch_to(lines: *mut std::ffi::c_void, mode: i32, amplitude: f32);
+    /// Renders a C `GMLine` oscilloscope waveform into `pixel`.
     fn goom_lines_draw(lines: *mut std::ffi::c_void, data: *const [i16; 512], pixel: *mut u32);
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C Goom `PluginInfo` instance.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
 }
 
+/// Verifies `lighten` matches C `c_test_lighten` across all 256 byte values and 8 power levels.
 #[test]
 fn test_lighten_all_256_bytes_across_powers() {
     let powers = [0.1f32, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 100.0];
@@ -30,6 +43,7 @@ fn test_lighten_all_256_bytes_across_powers() {
     }
 }
 
+/// Verifies `lightencolor` RGB channels match C `c_test_lightencolor` while preserving alpha.
 #[test]
 fn test_lightencolor_all_channels() {
     let powers = [0.1f32, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 100.0];
@@ -61,6 +75,7 @@ fn test_lightencolor_all_channels() {
     }
 }
 
+/// Verifies `get_c_color` matches C Goom's 7 palette entries (`0..=6`), fallback behavior, and `5 - c` complementary pairs.
 #[test]
 fn test_color_palettes_0_to_6() {
     let expected_palettes: &[(i32, (u8, u8, u8))] = &[
@@ -111,6 +126,7 @@ fn test_color_palettes_0_to_6() {
     }
 }
 
+/// Verifies `SingleLine::draw_pcm` and C `goom_lines_draw` both render full-width horizontal lines within viewport bounds for flat, sine, and noisy PCM.
 #[test]
 fn test_single_line_rendering_parity() {
     let width = 128;
@@ -134,6 +150,7 @@ fn test_single_line_rendering_parity() {
         goom_lines_set_res(gmline1, width as i32, height as i32);
     }
 
+    /// Full 4-argument C signature of `goom_lines_draw(goomInfo, lines, data, pixel)`.
     type CGoomLinesDraw = unsafe extern "C" fn(
         *mut std::ffi::c_void,
         *mut std::ffi::c_void,
@@ -142,6 +159,7 @@ fn test_single_line_rendering_parity() {
     );
     let real_draw: CGoomLinesDraw = unsafe { std::mem::transmute(goom_lines_draw as *const ()) };
 
+    /// Full 5-argument C signature of `goom_lines_switch_to(lines, id, param, amplitude, color)`.
     type CGoomLinesSwitchTo =
         unsafe extern "C" fn(*mut std::ffi::c_void, i32, f32, f32, i32);
     let real_switch_to: CGoomLinesSwitchTo =

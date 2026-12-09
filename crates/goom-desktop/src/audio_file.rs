@@ -1,3 +1,10 @@
+//! In-memory audio file decoder and playback controller for `goom-desktop`.
+//!
+//! Uses `symphonia` to decode common audio formats (MP3, WAV, FLAC, OGG, AAC, M4A)
+//! into interleaved stereo `f32` PCM samples, advances the visualizer window in
+//! real time, and optionally spawns an external system audio player (`pw-play`,
+//! `paplay`, `ffplay`, or `aplay`) for audible playback.
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -10,26 +17,36 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+/// Decoded audio file player with wall-clock-synchronized sample windowing
+/// and optional external speaker output.
 pub struct AudioFilePlayer {
-    /// Interleaved stereo f32 samples: [L, R, L, R, ...]
+    /// Interleaved stereo `f32` samples: `[L, R, L, R, ...]`.
     samples: Vec<f32>,
+    /// Decoded track sample rate in Hz (defaults to 44100 if unspecified by container).
     sample_rate: u32,
+    /// Filesystem path of the loaded audio file (passed to external player processes).
     file_path: PathBuf,
+    /// Display filename extracted from `file_path`.
     file_name: String,
+    /// Total track duration in seconds.
     duration_secs: f32,
 
-    // Playback state
-    current_frame: usize, // current stereo frame index (0 .. samples.len() / 2)
+    /// Current stereo frame index (`0 .. samples.len() / 2`).
+    current_frame: usize,
+    /// Whether playback is currently paused.
     is_paused: bool,
+    /// Whether playback automatically loops when reaching the end of the track.
     is_looping: bool,
+    /// Timestamp of the last `read_samples`, `seek_relative`, `restart`, or unpause call.
     last_update: Instant,
 
-    // Optional audio output process (e.g. pw-play / paplay / aplay)
+    /// Optional external audio output child process (`pw-play` / `paplay` / `ffplay` / `aplay`).
     playback_proc: Option<Child>,
 }
 
 impl AudioFilePlayer {
-    /// Load and decode an audio file (MP3, WAV, FLAC, OGG, AAC, etc.) into memory.
+    /// Loads and decodes an audio file (MP3, WAV, FLAC, OGG, AAC, etc.) into memory
+    /// and starts background system audio playback if a supported player is available.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, Box<dyn std::error::Error>> {
         let path = path.as_ref();
         let file = File::open(path)?;
@@ -138,7 +155,8 @@ impl AudioFilePlayer {
         Ok(player)
     }
 
-    /// Try to start system audio playback in background so the user can hear the music.
+    /// Tries to spawn a background system audio player (`pw-play`, `paplay`, `ffplay`,
+    /// or `aplay` for `.wav`) so the user can hear the track while visualizing.
     fn start_audio_output(&mut self) {
         self.stop_audio_output();
 
@@ -192,6 +210,7 @@ impl AudioFilePlayer {
         }
     }
 
+    /// Terminates and reaps any active external audio playback child process.
     fn stop_audio_output(&mut self) {
         if let Some(mut child) = self.playback_proc.take() {
             let _ = child.kill();
@@ -199,6 +218,7 @@ impl AudioFilePlayer {
         }
     }
 
+    /// Toggles between paused and playing states, stopping external audio output when paused.
     pub fn toggle_pause(&mut self) {
         self.is_paused = !self.is_paused;
         if self.is_paused {
@@ -208,19 +228,23 @@ impl AudioFilePlayer {
         }
     }
 
+    /// Returns `true` if playback is currently paused.
     pub fn is_paused(&self) -> bool {
         self.is_paused
     }
 
+    /// Toggles track looping and returns the new loop state.
     pub fn toggle_loop(&mut self) -> bool {
         self.is_looping = !self.is_looping;
         self.is_looping
     }
 
+    /// Returns `true` if track looping is enabled.
     pub fn is_looping(&self) -> bool {
         self.is_looping
     }
 
+    /// Resets playback position to frame `0` and restarts external audio output if unpaused.
     pub fn restart(&mut self) {
         self.current_frame = 0;
         self.last_update = Instant::now();
@@ -229,6 +253,7 @@ impl AudioFilePlayer {
         }
     }
 
+    /// Seeks relative to the current position by `delta_secs` seconds (clamped to track bounds).
     pub fn seek_relative(&mut self, delta_secs: f32) {
         let delta_frames = (delta_secs * self.sample_rate as f32) as i64;
         let total_frames = (self.samples.len() / 2) as i64;
@@ -237,24 +262,31 @@ impl AudioFilePlayer {
         self.last_update = Instant::now();
     }
 
+    /// Returns the display filename of the loaded track.
     pub fn file_name(&self) -> &str {
         &self.file_name
     }
 
+    /// Returns the total track duration in seconds.
     pub fn duration_secs(&self) -> f32 {
         self.duration_secs
     }
 
+    /// Returns the current playback position in seconds.
     pub fn current_time_secs(&self) -> f32 {
         self.current_frame as f32 / self.sample_rate as f32
     }
 
+    /// Returns the decoded audio sample rate in Hz.
     #[allow(dead_code)]
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
-    /// Read the next 1024 interleaved stereo samples (512 stereo frames) for the visualizer.
+    /// Reads the next 1024 interleaved stereo samples (512 stereo frames) for the visualizer.
+    ///
+    /// Advances `current_frame` according to wall-clock time elapsed since the previous call,
+    /// handles looping or end-of-track pause, and fades `out` smoothly when paused.
     pub fn read_samples(&mut self, out: &mut [f32; 1024]) {
         let total_frames = self.samples.len() / 2;
 
@@ -304,15 +336,18 @@ impl AudioFilePlayer {
 }
 
 impl Drop for AudioFilePlayer {
+    /// Ensures any spawned external audio player process is terminated when dropped.
     fn drop(&mut self) {
         self.stop_audio_output();
     }
 }
 
+/// Unit tests for WAV decoding, playback state, pause/seek, and looping.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Verifies WAV loading, sample energy, pause, seek, and restart when `test_beat.wav` exists.
     #[test]
     fn test_load_and_read_wav() {
         // Look in current dir or repo root

@@ -1,9 +1,14 @@
+//! End-to-end integration and divergence analysis tests comparing C `goom_update` against Rust `GoomEngine`.
+
 use goom_core::GoomEngine;
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C Goom `PluginInfo` instance.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
+    /// Advances the C Goom engine by one frame using 512 stereo `i16` samples and returns the rendered pixel buffer.
     fn goom_update(
         goomInfo: *mut std::ffi::c_void,
         data: *const [[i16; 512]; 2],
@@ -12,9 +17,13 @@ extern "C" {
         songTitle: *mut std::os::raw::c_char,
         message: *mut std::os::raw::c_char,
     ) -> *mut u32;
+    /// Binds an external pixel buffer as the C Goom screen output target.
     fn goom_set_screenbuffer(goomInfo: *mut std::ffi::c_void, buffer: *mut std::ffi::c_void) -> i32;
+    /// Seeds the C Goom internal `GoomRandom` PRNG for deterministic comparison.
     fn c_set_random_seed(goomInfo: *mut std::ffi::c_void, seed: u32);
+    /// Seeds the C standard library `srand` PRNG for deterministic comparison.
     fn c_set_libc_seed(seed: u32);
+    /// Reads the current C tentacle color state (`col`, `color`, `colorlow`) from `PluginInfo`.
     fn c_get_tentacle_colors(
         goomInfo: *mut std::ffi::c_void,
         out_col: *mut u32,
@@ -26,6 +35,7 @@ extern "C" {
 // ============================================================================
 // INTEGRATION TEST 1: C GOOM_UPDATE VS RUST GOOM_ENGINE INITIALIZATION & FIRST FRAME
 // ============================================================================
+/// Runs frame 0 of C `goom_update` and Rust `GoomEngine::render_frame_c_pcm` with identical seeds and reports pixel match and color delta statistics.
 #[test]
 fn test_integration_first_frame_pixel_by_pixel() {
     println!("\n=== INTEGRATION TEST 1: C vs Rust First Frame Pixel Comparison ===");
@@ -141,6 +151,7 @@ fn test_integration_first_frame_pixel_by_pixel() {
 // ============================================================================
 // INTEGRATION TEST 2: MULTI-FRAME RENDERING DIVERGENCE ANALYSIS (30 FRAMES)
 // ============================================================================
+/// Streams 30 frames of varying synthetic audio through both C and Rust engines and reports per-frame pixel parity.
 #[test]
 fn test_integration_multiframe_divergence_analysis() {
     println!("\n=== INTEGRATION TEST 2: Multi-Frame Divergence Analysis over 30 Frames ===");
@@ -221,6 +232,7 @@ fn test_integration_multiframe_divergence_analysis() {
 // ============================================================================
 // INTEGRATION TEST 3: INTERNAL STATE MACHINE & CYCLE SYNCHRONIZATION
 // ============================================================================
+/// Runs 20 frames through both C and Rust engines and verifies `GoomEngine::cycle` increments accurately.
 #[test]
 fn test_integration_state_machine_cycle_sync() {
     println!("\n=== INTEGRATION TEST 3: State Machine & Cycle Sync ===");

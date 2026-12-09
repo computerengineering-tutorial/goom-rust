@@ -1,3 +1,9 @@
+//! Diagnostic frame-by-frame parity inspector comparing C `goom2k4` against Rust [`GoomEngine`].
+//!
+//! Decodes `song.m4a`, seeds both engines identically (`42`), and steps through
+//! 600 frames while logging PRNG positions, scene states, tentacle/IFS/convolve
+//! internals, and pixel-level differences to pinpoint any divergence.
+
 use goom_core::GoomEngine;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +14,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+/// Decodes an audio file at `path` via `symphonia` into interleaved stereo `i16` PCM frames (`[L, R]`).
 fn load_song_pcm(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let file = std::fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -54,11 +61,16 @@ fn load_song_pcm(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error
 }
 
 
+// FFI bindings to the reference C `libgoom2k4.a` library and its debug inspection helpers.
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Initializes a C `PluginInfo` instance at resolution `resx` x `resy`.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C `PluginInfo` instance created by [`goom_init`].
     fn goom_close(goomInfo: *mut std::ffi::c_void);
+    /// Sets the caller-owned output pixel buffer for `goomInfo`.
     fn goom_set_screenbuffer(goomInfo: *mut std::ffi::c_void, buffer: *mut std::ffi::c_void) -> i32;
+    /// Renders one C Goom frame from a 512-sample stereo `i16` block and returns the active pixel buffer pointer.
     fn goom_update(
         goomInfo: *mut std::ffi::c_void,
         data: *const [[i16; 512]; 2],
@@ -67,13 +79,21 @@ extern "C" {
         songTitle: *mut std::os::raw::c_char,
         message: *mut std::os::raw::c_char,
     ) -> *mut u32;
+    /// Seeds the C Goom internal `grandom` table/state.
     fn c_set_random_seed(goomInfo: *mut std::ffi::c_void, seed: u32);
+    /// Seeds `libc`'s `srand` for deterministic C initialization.
     fn c_set_libc_seed(seed: u32);
+    /// Returns the current C `grandom` cursor position.
     fn c_get_grandom_pos(goomInfo: *mut std::ffi::c_void) -> u16;
+    /// Returns the active C visual state index.
     fn c_get_state_idx(goomInfo: *mut std::ffi::c_void) -> i32;
+    /// Returns the C zoom speed (`vitesse`) parameter.
     fn c_get_vitesse(goomInfo: *mut std::ffi::c_void) -> i32;
+    /// Retrieves C internal pixel buffer pointers (`p1`, `p2`, `output`).
     fn c_get_buffers(goomInfo: *mut std::ffi::c_void, p1: *mut *mut u32, p2: *mut *mut u32, output: *mut *mut u32);
+    /// Enables (`1`) or disables (`0`) C-side PRNG/debug trace logging.
     fn c_set_debug_trace(val: i32);
+    /// Reads C tentacle grid dimensions and center coordinates for `grid_idx`.
     fn c_get_tentacle_grid_param(
         info: *mut std::ffi::c_void,
         grid_idx: i32,
@@ -85,12 +105,14 @@ extern "C" {
         out_cy: *mut f32,
         out_cz: *mut f32,
     );
+    /// Reads C tentacle color state (`col`, `color`, `colorlow`).
     fn c_get_tentacle_colors(
         info: *mut std::ffi::c_void,
         out_col: *mut u32,
         out_color: *mut u32,
         out_colorlow: *mut u32,
     );
+    /// Reads C tentacle animation/lock state fields.
     fn c_get_tentacle_state(
         info: *mut std::ffi::c_void,
         out_cycle: *mut f32,
@@ -102,6 +124,7 @@ extern "C" {
         out_rotation: *mut i32,
         out_lock: *mut i32,
     );
+    /// Reads a transformed and screen-projected tentacle grid vertex from C.
     fn c_get_tentacle_grid_vertex(
         info: *mut std::ffi::c_void,
         grid_idx: i32,
@@ -113,6 +136,7 @@ extern "C" {
         out_sy: *mut f32,
         out_sz: *mut f32,
     );
+    /// Reads C zoom filter state and midpoint/sample parameters.
     fn c_get_zoom_filter_state(
         info: *mut std::ffi::c_void,
         mode: *mut i32,
@@ -126,7 +150,9 @@ extern "C" {
         s_sample: *mut i32,
         d_sample: *mut i32,
     );
+    /// Copies `count` entries from C's `brutS` zoom lookup table into `out_buf`.
     fn c_get_brut_s(info: *mut std::ffi::c_void, out_buf: *mut i32, count: i32);
+    /// Reads C sound analysis metrics (`volume`, `accelvar`, `speedvar`, `goom_limit`, etc.).
     fn c_get_sound_info(
         info: *mut std::ffi::c_void,
         volume: *mut f32,
@@ -137,12 +163,14 @@ extern "C" {
         totalgoom: *mut i32,
         allTimesMax: *mut i32,
     );
+    /// Reads C IFS fractal state (`ifs_incr`, `decay_ifs`, `recay_ifs`).
     fn c_get_ifs_state(
         info: *mut std::ffi::c_void,
         ifs_incr: *mut i32,
         decay_ifs: *mut i32,
         recay_ifs: *mut i32,
     );
+    /// Reads C convolve filter parameters (`factor`, `factor_adj`, `light`, `theta`, `visibility`).
     fn c_get_convolve_info(
         info: *mut std::ffi::c_void,
         out_factor: *mut f32,
@@ -151,12 +179,14 @@ extern "C" {
         out_theta: *mut i32,
         out_visibility: *mut f32,
     );
+    /// Reads C derived sound parameters (`last_goom`, `goom_power`, `time_since_goom`).
     fn c_get_sound_params(
         info: *mut std::ffi::c_void,
         out_last_goom: *mut f32,
         out_goom_power: *mut f32,
         out_time_since_goom: *mut i32,
     );
+    /// Reads C update/state-machine counters (`lockvar`, `goomvar`, `stateSelectionRnd`, etc.).
     fn c_get_update_info(
         info: *mut std::ffi::c_void,
         lockvar: *mut i32,
@@ -167,6 +197,7 @@ extern "C" {
     );
 }
 
+/// Runs a 600-frame side-by-side C vs. Rust inspection pass on `song.m4a` at 320x240.
 fn main() {
     let w = 320u32;
     let h = 240u32;

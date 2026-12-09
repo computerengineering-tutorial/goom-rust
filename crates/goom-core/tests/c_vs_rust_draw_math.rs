@@ -6,6 +6,7 @@ use std::f32::consts::PI;
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Draws a line between `(x1, y1)` and `(x2, y2)` into a C `u32` pixel buffer.
     fn draw_line(
         data: *mut u32,
         x1: i32,
@@ -16,10 +17,15 @@ extern "C" {
         screenx: i32,
         screeny: i32,
     );
+    /// C Goom 2k4 256-entry sine lookup table.
     static sin256: [f32; 256];
+    /// C Goom 2k4 256-entry cosine lookup table.
     static cos256: [f32; 256];
+    /// Allocates and seeds a C `GoomRandom` PRNG instance.
     fn goom_random_init(i: i32) -> *mut std::ffi::c_void;
+    /// Frees a C `GoomRandom` PRNG instance.
     fn goom_random_free(grandom: *mut std::ffi::c_void);
+    /// Projects a 3D point `(x, y, z)` to 2D screen coordinates using C `V3D_TO_V2D`.
     fn c_test_v3d_to_v2d(
         x: f32,
         y: f32,
@@ -30,6 +36,7 @@ extern "C" {
         out_x: *mut i32,
         out_y: *mut i32,
     );
+    /// Rotates a 3D point around the Y axis using C `Y_ROTATE_V3D`.
     fn c_test_y_rotate_v3d(
         x: f32,
         y: f32,
@@ -40,6 +47,7 @@ extern "C" {
         out_y: *mut f32,
         out_z: *mut f32,
     );
+    /// Translates a 3D point by `(dx, dy, dz)` using C `TRANSLATE_V3D`.
     fn c_test_translate_v3d(
         sx: f32,
         sy: f32,
@@ -56,6 +64,7 @@ extern "C" {
 // ============================================================================
 // 1. DRAW LINE: ALL OCTANTS, CARDINALS, DIAGONALS, POINTS, AND CLIPPING
 // ============================================================================
+/// Verifies bit-for-bit parity between C `draw_line` and Rust `goom_core::draw::draw_line` across all 8 octants, cardinals, diagonals, single points, clipping cases, and cumulative multi-line blending.
 #[test]
 fn test_draw_line_all_octants_and_clipping() {
     println!("\n=== TEST: draw_line All Octants, Diagonals & Clipping Parity ===");
@@ -217,6 +226,7 @@ fn test_draw_line_all_octants_and_clipping() {
 // ============================================================================
 // 2. PIXEL CHANNELS & ADDITIVE BLENDING (DRAWMETHOD_PLUS)
 // ============================================================================
+/// Verifies `Pixel` size/alignment, RGBA channel accessors, and byte-wise saturating addition matching C `DRAWMETHOD_PLUS`.
 #[test]
 fn test_pixel_channels_and_additive_blending() {
     println!("\n=== TEST: Pixel Layout, Channel Accessors & Saturating Additive Blending ===");
@@ -341,6 +351,7 @@ fn test_pixel_channels_and_additive_blending() {
 // ============================================================================
 // 3. TRIGONOMETRIC TABLES PARITY (sin256, cos256)
 // ============================================================================
+/// Verifies C `sin256` and `cos256` lookup table values, `cos256[0] == 0.0` quirk, and quarter-period phase relationship.
 #[test]
 fn test_sin256_cos256_tables_parity() {
     println!("\n=== TEST: sin256 & cos256 Trigonometric Tables Parity ===");
@@ -409,6 +420,7 @@ fn test_sin256_cos256_tables_parity() {
 // ============================================================================
 // 4. V3D PERSPECTIVE PROJECTION & TRANSFORMATIONS
 // ============================================================================
+/// Verifies C-vs-Rust parity for `Vec3::project_perspective`, `Vec3::rotate_y`, and `Vec3::translate`.
 #[test]
 fn test_v3d_projection_and_transformations() {
     println!("\n=== TEST: 3D Perspective Projection & Transformations Parity ===");
@@ -564,6 +576,7 @@ fn test_v3d_projection_and_transformations() {
 // ============================================================================
 // 5. GOOM RANDOM PRNG: ARRAY ACCESS & WRAP-AROUND
 // ============================================================================
+/// Verifies C `GoomRandom` 65536-entry array population, `u16` position wrap-around, and modulo sampling bounds.
 #[test]
 fn test_goom_random_prng_wrap_and_sampling() {
     println!("\n=== TEST: GoomRandom PRNG Wrap-Around & Sampling Parity ===");

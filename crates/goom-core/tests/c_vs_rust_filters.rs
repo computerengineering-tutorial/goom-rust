@@ -18,7 +18,9 @@ use goom_core::{FrameBuffer, Pixel};
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Generates C Goom's 16x16 bilinear interpolation coefficient lookup table.
     fn c_test_generate_precal_coef(precal: *mut [u32; 16]);
+    /// Applies C Goom's 4-tap bilinear zoom filter from `src` into `dest`.
     fn zoom_filter_c(
         sizeX: i32,
         sizeY: i32,
@@ -29,6 +31,7 @@ extern "C" {
         buffratio: i32,
         precalCoef: *const [u32; 16],
     );
+    /// Evaluates C Goom's `zoomVector` displacement field for a normalized `(x, y)` coordinate.
     fn c_test_zoom_vector(
         mode: i32,
         x: f32,
@@ -40,6 +43,7 @@ extern "C" {
         out_vx: *mut f32,
         out_vy: *mut f32,
     );
+    /// Renders an orbiting 5-pixel cross star at the harmonic `(x, y)` position in C.
     fn pointFilter(
         goomInfo: *mut std::ffi::c_void,
         pix1: *mut u32,
@@ -50,7 +54,9 @@ extern "C" {
         t4: f32,
         cycle: u32,
     );
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C Goom `PluginInfo` instance.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
 }
 
@@ -95,6 +101,7 @@ fn rust_generate_precal_coef() -> [[u32; 16]; 16] {
     coef
 }
 
+/// Verifies all 256 entries of the 16x16 bilinear interpolation coefficient table match C `c_test_generate_precal_coef` bit-for-bit.
 #[test]
 fn test_precal_coef_table_exact_match() {
     let mut c_table = [[0u32; 16]; 16];
@@ -131,6 +138,7 @@ fn test_precal_coef_table_exact_match() {
 // 2. ZOOM VECTOR FIELD: ALL MODES AND PARAMETER PERMUTATIONS
 // ============================================================================
 
+/// Verifies `FeedbackFilter::zoom_vector` matches C `c_test_zoom_vector` across 7 modes and all parameter permutations.
 #[test]
 fn test_zoom_vector_all_modes_and_parameters() {
     let mut filter = FeedbackFilter::new(320, 240);
@@ -309,6 +317,7 @@ fn rust_zoom_filter(
     }
 }
 
+/// Runs a bit-for-bit comparison between C `zoom_filter_c` and `rust_zoom_filter` at `w x h` across multiple `buffratio` values.
 fn run_c_vs_rust_zoom_filter_test(w: usize, h: usize) {
     let precal = rust_generate_precal_coef();
 
@@ -399,6 +408,7 @@ fn run_c_vs_rust_zoom_filter_test(w: usize, h: usize) {
     }
 }
 
+/// Verifies bilinear zoom filter parity at 32x32 and 64x64 and checks `FeedbackFilter::apply_bilinear` produces non-trivial output.
 #[test]
 fn test_zoom_filter_c_vs_rust_feedback_apply() {
     // Test with 32x32 resolution
@@ -469,6 +479,7 @@ fn rust_point_filter(
     }
 }
 
+/// Verifies C `pointFilter` and `rust_point_filter` cross-star geometry, center/arm pixels, and boundary clipping.
 #[test]
 fn test_point_filter_cross_geometry() {
     let w = 64;

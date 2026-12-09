@@ -1,3 +1,6 @@
+//! Unit and integration tests for `goom-core` drawing primitives, `FeedbackFilter`,
+//! `GoomLines`, `Starfield`, and `GoomEngine` rendering/resizing.
+
 use goom_core::draw::{draw_disc, draw_line, draw_point};
 use goom_core::{
     FeedbackFilter, FrameBuffer, GoomEngine, GoomLines, Pixel, SoundMetrics, Starfield,
@@ -5,6 +8,7 @@ use goom_core::{
 };
 use std::f32::consts::PI;
 
+/// Verifies `draw_line` out-of-bounds safety, viewport line drawing, and additive `draw_point` blending.
 #[test]
 fn test_draw_line_and_clipping() {
     let mut fb = FrameBuffer::new(100, 100);
@@ -30,6 +34,7 @@ fn test_draw_line_and_clipping() {
     assert_eq!(fb.get(50, 50), Some(Pixel::from_rgba(150, 150, 150, 255)));
 }
 
+/// Verifies `draw_disc` renders a bright center and leaves pixels outside the radius untouched.
 #[test]
 fn test_draw_disc() {
     let mut fb = FrameBuffer::new(50, 50);
@@ -44,6 +49,7 @@ fn test_draw_disc() {
     assert_eq!(outside, Pixel::BLACK);
 }
 
+/// Verifies `FeedbackFilter::apply` decays pixel brightness over repeated iterations.
 #[test]
 fn test_feedback_filter_decay() {
     let mut fb = FrameBuffer::new(64, 64);
@@ -68,6 +74,7 @@ fn test_feedback_filter_decay() {
     );
 }
 
+/// Verifies `GoomLines::update_and_render` produces a distinct pixel profile for a sine wave compared to silence.
 #[test]
 fn test_lines_audio_reaction() {
     let mut fb_silent = FrameBuffer::new(128, 128);
@@ -119,6 +126,7 @@ fn test_lines_audio_reaction() {
     );
 }
 
+/// Verifies `Starfield::update_and_render` spawns visible firework particles when `is_goom` is true.
 #[test]
 fn test_starfield_fireworks_trigger() {
     let mut fb = FrameBuffer::new(100, 100);
@@ -147,6 +155,7 @@ fn test_starfield_fireworks_trigger() {
     );
 }
 
+/// Benchmarks 120 stereo frames of `GoomEngine::render_frame_f32` at 320x240 and asserts under 25 ms per frame.
 #[test]
 fn test_full_engine_render_loop_and_performance() {
     let width = 320;
@@ -179,6 +188,7 @@ fn test_full_engine_render_loop_and_performance() {
     );
 }
 
+/// Verifies `GoomEngine::resize` updates engine dimensions and subsequent rendered framebuffers.
 #[test]
 fn test_engine_resize() {
     let mut engine = GoomEngine::new(320, 240, 44100.0);

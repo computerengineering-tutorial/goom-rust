@@ -6,8 +6,11 @@ use goom_core::{GoomSoundState, SoundMetrics};
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Evaluates one 512-sample stereo `i16` PCM frame and updates the C `SoundInfo` struct.
     fn evaluate_sound(data: *const [[i16; 512]; 2], info: *mut std::ffi::c_void);
+    /// Frees a C Goom `PluginInfo` instance allocated by `goom_init`.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
 }
 
@@ -28,21 +31,37 @@ extern "C" {
 /// - `cycle`: offset 2092 (i32)
 #[derive(Debug, Clone, Copy)]
 pub struct CSoundState {
+    /// Frames elapsed since the last detected Goom beat (`0` on beat frame).
     pub time_since_last_goom: i32,
+    /// Instantaneous beat power computed when a Goom event triggers.
     pub goom_power: f32,
+    /// Frames elapsed since the last detected Big Goom event.
     pub time_since_last_big_goom: i32,
+    /// Normalized audio volume level.
     pub volume: f32,
+    /// Adaptive threshold for triggering a standard Goom beat.
     pub goom_limit: f32,
+    /// Adaptive threshold for triggering a Big Goom event.
     pub big_goom_limit: f32,
+    /// Smoothed volume acceleration metric.
     pub accelvar: f32,
+    /// Smoothed speed/energy metric.
     pub speedvar: f32,
+    /// Historical maximum raw sample amplitude observed.
     pub all_times_max: i32,
+    /// Count of Goom events within the current 64-cycle window.
     pub totalgoom: i32,
+    /// Provisional maximum used during adaptive threshold updates.
     pub prov_max: f32,
+    /// Current evaluation cycle counter.
     pub cycle: i32,
 }
 
 impl CSoundState {
+    /// Reads all tracked fields from a raw pointer to C `SoundInfo`.
+    ///
+    /// # Safety
+    /// `sound_ptr` must point to a valid, initialized C `SoundInfo` struct.
     pub unsafe fn read_from_ptr(sound_ptr: *const std::ffi::c_void) -> Self {
         let p = sound_ptr as *const u8;
         Self {
@@ -64,20 +83,24 @@ impl CSoundState {
 
 /// RAII wrapper for the C Goom instance.
 struct CGoomInstance {
+    /// Opaque pointer to the C `PluginInfo` instance.
     goom_ptr: *mut std::ffi::c_void,
 }
 
 impl CGoomInstance {
+    /// Allocates and initializes a new C Goom instance at `(resx, resy)`.
     fn new(resx: u32, resy: u32) -> Self {
         let goom_ptr = unsafe { goom_init(resx, resy) };
         assert!(!goom_ptr.is_null(), "goom_init returned NULL");
         Self { goom_ptr }
     }
 
+    /// Returns a pointer to the embedded `SoundInfo` struct at byte offset 32 of `PluginInfo`.
     fn sound_ptr(&self) -> *mut std::ffi::c_void {
         unsafe { (self.goom_ptr as *mut u8).add(32) as *mut std::ffi::c_void }
     }
 
+    /// Runs C `evaluate_sound` on `data` and snapshots the resulting `CSoundState`.
     fn evaluate(&self, data: &[[i16; 512]; 2]) -> CSoundState {
         let s_ptr = self.sound_ptr();
         unsafe {
@@ -88,6 +111,7 @@ impl CGoomInstance {
 }
 
 impl Drop for CGoomInstance {
+    /// Frees the underlying C `PluginInfo` instance if the pointer is non-null.
     fn drop(&mut self) {
         if !self.goom_ptr.is_null() {
             unsafe {
@@ -97,8 +121,10 @@ impl Drop for CGoomInstance {
     }
 }
 
+/// Floating-point comparison tolerance for C-vs-Rust parity checks.
 const EPSILON: f32 = 1e-6;
 
+/// Asserts field-by-field parity between Rust `GoomSoundState`/`SoundMetrics` and C `CSoundState` for a given cycle.
 fn assert_parity(
     cycle: usize,
     rust_sound: &GoomSoundState,
@@ -185,6 +211,7 @@ fn assert_parity(
 // ============================================================================
 // 1. Pure Silence Stream (100 Cycles)
 // ============================================================================
+/// Verifies bit-by-bit parity between C and Rust over 100 consecutive silent PCM frames.
 #[test]
 fn test_sound_tester_silence_stream() {
     let c_goom = CGoomInstance::new(640, 480);
@@ -214,6 +241,7 @@ fn test_sound_tester_silence_stream() {
 // ============================================================================
 // 2. Sinusoidal Waveforms (128 Cycles with Cycle 64 Reset Verification)
 // ============================================================================
+/// Verifies C-vs-Rust parity across 128 varying sinusoidal frames, including 64-cycle `total_gooms` resets.
 #[test]
 fn test_sound_tester_sinusoidal_waveforms() {
     let c_goom = CGoomInstance::new(640, 480);
@@ -258,6 +286,7 @@ fn test_sound_tester_sinusoidal_waveforms() {
 // ============================================================================
 // 3. Beat Kick Transients (Kick Impulses Every 16 Frames)
 // ============================================================================
+/// Verifies identical beat detection (`is_goom`, `time_since_last_goom`, `goom_power`) on periodic kick impulses.
 #[test]
 fn test_sound_tester_beat_kick_transients() {
     let c_goom = CGoomInstance::new(640, 480);
@@ -311,6 +340,7 @@ fn test_sound_tester_beat_kick_transients() {
 // ============================================================================
 // 4. Extreme Saturation & Overflow Protection (+32767 and -32768)
 // ============================================================================
+/// Verifies parity and finite clamping invariants under full-scale `+32767` / `-32768` square and clipping waveforms.
 #[test]
 fn test_sound_tester_extreme_saturation() {
     let c_goom = CGoomInstance::new(640, 480);
@@ -372,6 +402,7 @@ fn test_sound_tester_extreme_saturation() {
 // ============================================================================
 // 5. SoundMetrics Struct Conversions
 // ============================================================================
+/// Verifies every `SoundMetrics` field matches its corresponding C `SoundInfo` field across a ramping-amplitude stream.
 #[test]
 fn test_sound_metrics_struct_conversions() {
     let c_goom = CGoomInstance::new(640, 480);

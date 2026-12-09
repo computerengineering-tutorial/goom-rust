@@ -1,6 +1,9 @@
+//! Unit tests for `goom-core` audio processing, beat detection, FFT, and framebuffer primitives.
+
 use goom_core::{AudioProcessor, FrameBuffer, GoomSoundState, Pixel, AUDIO_SAMPLE_LEN};
 use std::f32::consts::PI;
 
+/// Verifies that a silent stereo `f32` buffer produces zeroed metrics and negligible FFT band energy.
 #[test]
 fn test_silence_audio() {
     let mut processor = AudioProcessor::new(44100.0);
@@ -21,6 +24,7 @@ fn test_silence_audio() {
     }
 }
 
+/// Verifies that out-of-range samples, `NaN`, and `±INFINITY` are sanitized so metrics remain finite and clamped.
 #[test]
 fn test_clipping_and_infinity_safety() {
     let mut processor = AudioProcessor::new(44100.0);
@@ -40,6 +44,7 @@ fn test_clipping_and_infinity_safety() {
     assert!(metrics.speed.is_finite());
 }
 
+/// Verifies that both mono and stereo `i16` PCM inputs are accepted and yield expected positive volume.
 #[test]
 fn test_stereo_and_mono_inputs() {
     let mut processor = AudioProcessor::new(44100.0);
@@ -59,6 +64,7 @@ fn test_stereo_and_mono_inputs() {
     assert!(metrics_stereo.volume > 0.4);
 }
 
+/// Verifies that `GoomSoundState` detects a sudden 60 Hz kick transient after 64 quiet calibration frames.
 #[test]
 fn test_synthetic_kick_detection() {
     let mut sound = GoomSoundState::new();
@@ -98,6 +104,7 @@ fn test_synthetic_kick_detection() {
     assert!(post_silence.time_since_last_goom > 0);
 }
 
+/// Verifies that `goom_limit` adapts downward over 64 consecutive silent cycles when no beats occur.
 #[test]
 fn test_dynamic_threshold_adaptation_64_cycles() {
     let mut sound = GoomSoundState::new();
@@ -118,6 +125,7 @@ fn test_dynamic_threshold_adaptation_64_cycles() {
     );
 }
 
+/// Verifies that FFT spectrum analysis peaks near bin 5 and concentrates energy in the Low-Mid band for a 440 Hz sine wave.
 #[cfg(feature = "fft")]
 #[test]
 fn test_fft_sine_wave_frequency() {
@@ -162,6 +170,7 @@ fn test_fft_sine_wave_frequency() {
     );
 }
 
+/// Verifies `Pixel` scaling, saturating additive blending, linear interpolation, and `FrameBuffer` read/write/export operations.
 #[test]
 fn test_framebuffer_and_pixel() {
     let p1 = Pixel::from_rgba(100, 50, 20, 255);
@@ -202,6 +211,7 @@ fn test_framebuffer_and_pixel() {
     assert_eq!(u32s[10 * 64 + 10], p1.as_raw());
 }
 
+/// Benchmarks 1,000 audio frames and asserts per-frame analysis completes in under 200 microseconds.
 #[test]
 fn test_zero_allocation_performance() {
     let mut processor = AudioProcessor::new(44100.0);

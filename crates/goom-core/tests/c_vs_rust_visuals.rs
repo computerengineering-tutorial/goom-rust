@@ -16,6 +16,7 @@ use std::f64::consts::PI as PI_F64;
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Projects a 3D point `(x, y, z)` to 2D screen coordinates using C `V3D_TO_V2D`.
     fn c_test_v3d_to_v2d(
         x: f32,
         y: f32,
@@ -26,6 +27,7 @@ extern "C" {
         out_x: *mut i32,
         out_y: *mut i32,
     );
+    /// Rotates a 3D point around the Y axis using C `Y_ROTATE_V3D`.
     fn c_test_y_rotate_v3d(
         x: f32,
         y: f32,
@@ -36,6 +38,7 @@ extern "C" {
         out_y: *mut f32,
         out_z: *mut f32,
     );
+    /// Translates a 3D point by `(dx, dy, dz)` using C `TRANSLATE_V3D`.
     fn c_test_translate_v3d(
         sx: f32,
         sy: f32,
@@ -60,6 +63,7 @@ const C_FLYING_STARS_COLVAL: [u32; 15] = [
     0x00000000,
 ];
 
+/// Verifies the `flying_stars_fx.c` 15-entry color fade table, Euler gravity physics, `StarParticle` dynamics, and `Starfield` rendering.
 #[test]
 fn test_flying_stars_colval_palette_and_physics() {
     println!("\n=== SUITE 1: FLYING STARS FX (C VS RUST) ===");
@@ -251,6 +255,7 @@ fn c_step_ifs_state(decay_ifs: &mut i32, recay_ifs: &mut i32, ifs_incr: &mut i32
     }
 }
 
+/// Verifies C `decay_ifs`/`recay_ifs`/`ifs_incr` state transitions, `GoomEngine` lifecycle fields, 2D affine contraction, and `IfsFractal` rendering.
 #[test]
 fn test_ifs_fractal_decay_recay_state_machine() {
     println!("\n=== SUITE 2: IFS FRACTAL LIFECYCLE & STATE MACHINE (C VS RUST) ===");
@@ -413,6 +418,7 @@ fn test_ifs_fractal_decay_recay_state_machine() {
 // SUITE 3: WATER DISTORTION - CONVOLVE SINUSOIDAL RIPPLE & IFF TABLES
 // ============================================================================
 
+/// Verifies `convolve_fx.c` `h_cos`/`h_sin` and `ifftab` tables bit-for-bit and checks `WaterDistortion::apply` displaces scanline pixels.
 #[test]
 fn test_water_distortion_sinusoidal_tables() {
     println!("\n=== SUITE 3: WATER CONVOLVE SINUSOIDAL TABLES (C VS RUST) ===");
@@ -553,6 +559,7 @@ fn test_water_distortion_sinusoidal_tables() {
 // SUITE 4: 3D TENTACLES - RIBBON MESH, BONE ANGLES & PERSPECTIVE PROJECTION
 // ============================================================================
 
+/// Verifies C-vs-Rust 3D projection, Y-rotation, and translation parity, ribbon ripple propagation, bone kinematics, and `Tentacles3d` rendering.
 #[test]
 fn test_tentacles3d_ribbon_structure_and_projection() {
     println!("\n=== SUITE 4: 3D TENTACLES PERSPECTIVE & RIBBONS (C VS RUST) ===");
@@ -676,7 +683,9 @@ fn test_tentacles3d_ribbon_structure_and_projection() {
 
     // 4. Test 3D Tentacle Ribbon Generation & Ripple Wave Propagation
     // Mesh layout: NUM_X = 15, NUM_Z = 40 (total 600 vertices)
+    /// Number of columns across each tentacle ribbon cross-section.
     const NUM_X: usize = 15;
+    /// Number of depth rows along each tentacle ribbon.
     const NUM_Z: usize = 40;
     let mut ribbon_heights = [0.0f32; NUM_X * NUM_Z];
 

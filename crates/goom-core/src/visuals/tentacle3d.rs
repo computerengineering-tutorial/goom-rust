@@ -1,32 +1,61 @@
+//! 3D Tentacle ribbon visualizer (faithful port of `tentacle3d.c` and `surf3d.c`).
+//!
+//! # Architecture & Kinematics
+//! - [`Tentacles3d`] manages [`NB_GRIDS`] (6) [`Grid3d`] ribbon meshes stacked
+//!   vertically in 3D space (`center.y` from `-17.0` to `+23.0`).
+//! - Each frame, audio PCM samples (scaled by `accelvar` and shifted via the
+//!   authentic C `ShiftRight` double-evaluation quirk) drive the front row (`z = 0`)
+//!   of each [`Grid3d`], and an IIR wave propagates backward across `z = 1..defz`.
+//! - [`Tentacles3d::pretty_move`] runs a smooth camera/orbit state machine with
+//!   stochastic `happens` bursts and `lock` cooldowns, interpolating focal
+//!   distance (`distt`), depth offset (`distt2`), and shortest-arc Y-rotation (`rot`).
+//! - [`Grid3d::draw`] projects the transformed vertices into 2D and draws
+//!   longitudinal wireframe ribs to both the destination buffer (`colorlow`) and
+//!   the feedback buffer (`color`).
+
 use crate::audio::sound_state::{SoundMetrics, AUDIO_SAMPLE_LEN};
 use crate::draw::draw_line;
 use crate::types::{FrameBuffer, GoomRandom, Pixel};
 use crate::visuals::v3d::Vec3;
 
+/// Number of stacked 3D ribbon grids in [`Tentacles3d`].
 pub const NB_GRIDS: usize = 6;
+/// Default number of vertices across the width (X) of each ribbon grid.
 pub const DEFINITION_X: usize = 15;
+/// Default number of vertices along the depth (Z) of a ribbon grid.
 pub const DEFINITION_Z: usize = 45;
 
 /// Single 3D ribbon mesh whose front row reacts to audio PCM
 /// and ripples backward across depth (port of `surf3d.c`).
 #[derive(Debug, Clone)]
 pub struct Grid3d {
+    /// Local-space mesh vertices (`defx * defz`), updated in-place for Y-wave propagation.
     pub base_vertices: Vec<Vec3>,
+    /// World/camera-space vertices after Y-rotation and `center + (0, elev, dist)` translation.
     pub screen_vertices: Vec<Vec3>,
+    /// Base 3D anchor position of the grid in world space.
     pub center: Vec3,
+    /// Total physical width of the ribbon along local X.
     pub sizex: f32,
+    /// Number of columns (samples across X).
     pub defx: usize,
+    /// Total physical depth of the ribbon along local Z.
     pub sizez: f32,
+    /// Number of rows (wave propagation steps along Z).
     pub defz: usize,
+    /// Surface update mode (`0` enables PCM-driven front-row excitation and Z-ripple).
     pub mode: i32,
 }
 
 impl Grid3d {
+    /// Allocate and initialize a `defx x defz` flat (`y = 0`) ribbon mesh
+    /// centered at local `(0, 0, 0)` spanning `sizex` by `sizez`, anchored at `center`.
     pub fn new(sizex: f32, defx: usize, sizez: f32, defz: usize, center: Vec3) -> Self {
         let nbvertex = defx * defz;
         let mut base_vertices = vec![Vec3::default(); nbvertex];
         let screen_vertices = vec![Vec3::default(); nbvertex];
 
+        // Populate vertices centered around (0, 0, 0) in local XZ.
         let mut y = defz;
         while y > 0 {
             y -= 1;
@@ -51,7 +80,12 @@ impl Grid3d {
         }
     }
 
-    /// Ripple wave propagation backward across Z and apply 3D transformation (`surf3d.c:grid3d_update`).
+    /// Propagate the audio-driven wave backward across Z and apply 3D rotation/translation
+    /// (`surf3d.c:grid3d_update`).
+    ///
+    /// - Front row (`0..defx`): `y = 0.2 * y + 0.8 * vals[i]`
+    /// - Trailing rows (`z >= 1`): `y[z] = 0.255 * y[z] + 0.777 * y[z - 1]`
+    /// - Camera offset: `cam = center + (0, 2 * sin(angle / 4.3), dist)`
     pub fn update(&mut self, angle: f32, vals: &[f32], dist: f32) {
         let mut cam = self.center;
         cam.z += dist;
@@ -63,12 +97,14 @@ impl Grid3d {
         let sina = angle.sin();
 
         if self.mode == 0 {
+            // Excite the front row with current audio values (80% new, 20% previous).
             if !vals.is_empty() {
                 for i in 0..self.defx.min(vals.len()) {
                     self.base_vertices[i].y = self.base_vertices[i].y * 0.2 + vals[i] * 0.8;
                 }
             }
 
+            // Propagate wave from row `z - 1` to row `z` (weights sum to 1.032, slightly amplifying).
             for i in self.defx..self.base_vertices.len() {
                 let prev_y = self.base_vertices[i - self.defx].y;
                 self.base_vertices[i].y = self.base_vertices[i].y * 0.255 + prev_y * 0.777;
@@ -88,7 +124,8 @@ impl Grid3d {
         }
     }
 
-    /// Draw 3D wireframe mesh onto both destination and feedback framebuffers (`surf3d.c:grid3d_draw`).
+    /// Project transformed vertices and draw longitudinal 3D wireframe ribs onto both
+    /// `buf` (in `colorlow`) and `back` (in `color`) (`surf3d.c:grid3d_draw`).
     pub fn draw(
         &self,
         _grid_idx: usize,
@@ -110,6 +147,7 @@ impl Grid3d {
             v2_array.push(v.project_perspective(w, h, dist));
         }
 
+        // Connect consecutive depth vertices along each column `x` to form ribbon tentacles.
         for x in 0..self.defx {
             let mut v2x = v2_array[x];
 
@@ -125,7 +163,7 @@ impl Grid3d {
     }
 }
 
-/// Evolves color channels towards dest by step of 1 (`tentacle3d.c:evolutecolor`).
+/// Evolves each 8-bit channel of `src` toward `dest` by a step of `±1` (`tentacle3d.c:evolutecolor`).
 #[inline(always)]
 fn evolute_color(src: u32, dest: u32) -> u32 {
     let mut out = 0u32;
@@ -142,7 +180,9 @@ fn evolute_color(src: u32, dest: u32) -> u32 {
     out
 }
 
-/// Logarithmic lightening function matching C (`tentacle3d.c:lighten`).
+/// Logarithmic channel lightening function matching C (`tentacle3d.c:lighten`).
+///
+/// Scales `value` by `log10(power) / 2.0`, returning `0` whenever `power <= 1.0`.
 #[inline(always)]
 fn lighten(value: u8, power: f32) -> u8 {
     let val = value as f32;
@@ -154,7 +194,7 @@ fn lighten(value: u8, power: f32) -> u8 {
     }
 }
 
-/// Applies `lighten` to all color channels matching C (`tentacle3d.c:lightencolor`).
+/// Applies [`lighten`] independently to all 4 packed 8-bit channels (`tentacle3d.c:lightencolor`).
 #[inline(always)]
 fn lighten_color(col: u32, power: f32) -> u32 {
     let r = lighten((col & 0xff) as u8, power);
@@ -167,23 +207,36 @@ fn lighten_color(col: u32, power: f32) -> u32 {
 /// Goom's iconic 3D Tentacle visualizer (faithful port of `tentacle3d.c`).
 /// Creates 6 oscillating 3D perspective ribbon surfaces orbiting in 3D space.
 pub struct Tentacles3d {
+    /// Six stacked [`Grid3d`] ribbon surfaces at staggered heights and depths.
     pub grids: Vec<Grid3d>,
+    /// Palette of 4 target base colors (packed RGB) cycled toward via `evolute_color`.
     pub colors: [u32; 4],
+    /// Current smoothly evolving base color (packed `u32`).
     pub col: u32,
+    /// Index into `colors` for the current target color.
     pub dstcol: usize,
+    /// Current luminance multiplier passed to [`lighten_color`]; visible when `> 1.01`.
     pub lig: f32,
+    /// Per-frame step added to `lig` (`±0.1`, inverted at bounds or when `drawit == false`).
     pub ligs: f32,
+    /// Smoothed perspective focal distance (`dist`) returned by [`Tentacles3d::pretty_move`].
     pub distt: f32,
+    /// Smoothed Z-depth camera offset (`dist2`), approaching `8.0` during `happens` bursts.
     pub distt2: f32,
+    /// Smoothed current Y-rotation angle in `[0, 2*pi)`.
     pub rot: f32,
+    /// Remaining frames in an active spin/zoom-in burst (`0` when idle).
     pub happens: i32,
+    /// Spin direction toggle (`0` = negative pi multiplier, non-zero = positive 2*pi) during `happens`.
     pub rotation: i32,
+    /// Cooldown frames remaining before another `happens` burst can trigger.
     pub lock: i32,
+    /// Continuous phase accumulator (`+0.01` when drawing, `+0.1` wrapping at `1000.0` when hidden).
     pub cycle: f32,
 }
 
 impl Tentacles3d {
-    /// Create new 3D Tentacle visualizer with authentic 6-ribbon mesh topology.
+    /// Create a new 3D Tentacle visualizer with the authentic 6-ribbon mesh topology.
     pub fn new() -> Self {
         // Authentic grid initialization matching C tentacle3d.c (srand(42))
         let grids = vec![
@@ -217,8 +270,14 @@ impl Tentacles3d {
         }
     }
 
-    /// Camera orbit and perspective kinematics port from `tentacle3d.c:pretty_move`.
+    /// Advance the camera orbit and perspective kinematics state machine (`tentacle3d.c:pretty_move`).
+    ///
+    /// Returns `(dist, dist2, rotangle)`:
+    /// - `dist`: smoothed focal distance for [`Grid3d::draw`].
+    /// - `dist2`: smoothed Z-offset for [`Grid3d::update`].
+    /// - `rotangle`: shortest-arc smoothed Y-rotation angle in `[0, 2*pi)`.
     pub fn pretty_move(&mut self, grandom: &mut GoomRandom) -> (f32, f32, f32) {
+        // State machine: `happens > 0` counts down active burst; `lock` enforces cooldown.
         if self.happens > 0 {
             self.happens -= 1;
         } else if self.lock == 0 {
@@ -232,10 +291,12 @@ impl Tentacles3d {
             self.lock -= 1;
         }
 
+        // Smoothly pull camera depth offset toward 8.0 during `happens` bursts.
         let tmp2 = if self.happens > 0 { 8.0f32 } else { 0.0f32 };
         self.distt2 = (tmp2 + 15.0 * self.distt2) / 16.0;
         let dist2 = self.distt2;
 
+        // Oscillating focal distance, compressed by 0.6x during `happens` bursts.
         let mut tmp = 30.0 + 256.0 - 90.0 * (1.0 + (self.cycle * 19.0 / 20.0).sin());
         if self.happens > 0 {
             tmp *= 0.6;
@@ -243,6 +304,7 @@ impl Tentacles3d {
         self.distt = (tmp + 3.0 * self.distt) / 4.0;
         let dist = self.distt;
 
+        // Target rotation gently sways around 3*pi/2 when idle, or spins continuously during `happens`.
         let target_rot = if self.happens == 0 {
             std::f32::consts::PI * self.cycle.sin() / 32.0 + 3.0 * std::f32::consts::PI / 2.0
         } else {
@@ -261,6 +323,7 @@ impl Tentacles3d {
             c - two_pi * (c / two_pi).floor()
         };
 
+        // Shortest-arc angular IIR interpolation modulo `2*pi`.
         let two_pi = 2.0 * std::f32::consts::PI;
         let diff = (target_rot - self.rot).abs();
         let diff_plus = (target_rot - (self.rot + two_pi)).abs();
@@ -285,6 +348,11 @@ impl Tentacles3d {
     }
 
     /// Authentic double-buffer update and render matching `tentacle3d.c:tentacle_update`.
+    ///
+    /// Modulates luminance `lig` (fading out when `drawit == false`), evolves `col`
+    /// toward `colors[dstcol]`, samples `pcm_data` with the C `ShiftRight` macro's
+    /// double-evaluation behavior, updates all 6 [`Grid3d`] meshes, and draws them
+    /// into `buf` and `back`.
     pub fn update_and_render_authentic(
         &mut self,
         buf: &mut FrameBuffer,
@@ -317,6 +385,7 @@ impl Tentacles3d {
             let color = Pixel::from_raw(color_raw);
             let colorlow = Pixel::from_raw(colorlow_raw);
 
+            // Audio amplitude gain clamped at 1.12.
             let mut rapport = 1.0 + 2.0 * (accelvar - 1.0);
             rapport *= 1.2;
             if rapport > 1.12 {
@@ -350,6 +419,7 @@ impl Tentacles3d {
                 grid.draw(i, buf, back, colorlow, color, dist);
             }
         } else {
+            // Hidden/faded state: clamp `lig` just above 1.01 and keep kinematics ticking.
             self.lig = 1.05;
             if self.ligs < 0.0 {
                 self.ligs = -self.ligs;
@@ -362,7 +432,8 @@ impl Tentacles3d {
         }
     }
 
-    /// Backward compatible render method for existing test harness.
+    /// Backward-compatible single-buffer render wrapper for test harnesses
+    /// (converts `f32` samples to `i16` and uses a fresh `GoomRandom::new(42)`).
     pub fn update_and_render(
         &mut self,
         fb: &mut FrameBuffer,
@@ -378,7 +449,8 @@ impl Tentacles3d {
         self.update_and_render_authentic(fb, &mut dummy_back, &pcm_i16, metrics.accel, true, &mut gr);
     }
 
-    /// Backward compatible double buffer method.
+    /// Backward-compatible double-buffer render wrapper for test harnesses
+    /// (converts `f32` samples to `i16` and uses a fresh `GoomRandom::new(42)`).
     pub fn update_and_render_double_buffer(
         &mut self,
         dest: &mut FrameBuffer,
@@ -396,6 +468,7 @@ impl Tentacles3d {
 }
 
 impl Default for Tentacles3d {
+    /// Returns a [`Tentacles3d`] instance initialized via [`Tentacles3d::new`].
     fn default() -> Self {
         Self::new()
     }

@@ -1,0 +1,242 @@
+GOOM-RUST CODE REVIEW: BUGS, MISTAKES, EDGE CASES & IMPROVEMENTS
+=================================================================
+Generated during full-repository AST documentation & code analysis.
+Scope: crates/goom-core, crates/goom-desktop, crates/goom-android, crates/goom-web.
+
+=================================================================
+1. HIGH SEVERITY / PANIC & DATA-LOSS RISKS
+=================================================================
+
+[H1] Out-of-bounds panic / row-wrap in steep upward draw_line
+- File: crates/goom-core/src/draw/mod.rs
+- Symbol: draw_line (branch: y2 <= y1 and -dy > dx)
+- Details:
+  `x` is initialized to `(x1 + 1) << 16` instead of `x1 << 16`. This shifts the
+  drawn line 1 pixel to the right and allows `xx = x >> 16` to reach `x2 + 1` on
+  the final iteration (`y == y2`). When `x2 == screenx - 1`, `xx == screenx`,
+  which either wraps into `(0, y + 1)` or panics out-of-bounds on `pixels[idx]`
+  when `y == screeny - 1`.
+- Suggested Fix:
+  Initialize `let mut x = x1 << 16;` (or clamp `xx` to `screenx - 1`) and verify
+  against C `drawmethods.c`.
+
+[H2] Panic on resize mismatch in WaterDistortion::apply
+- File: crates/goom-core/src/visuals/water.rs
+- Symbol: WaterDistortion::apply (`self.scratch.copy_from_slice(fb.as_slice())`)
+- Details:
+  If `FrameBuffer` is resized without calling `WaterDistortion::resize(w, h)`
+  first, `self.scratch.len()` differs from `fb.as_slice().len()` and
+  `copy_from_slice` panics.
+- Suggested Fix:
+  Guard with `if self.scratch.len() != width * height { self.resize(width, height); }`
+  at the top of `apply`.
+
+[H3] Live audio cpal::Stream dropped immediately in goom-desktop
+- File: crates/goom-desktop/src/main.rs
+- Symbol: main (AudioSource initialization & audio-input switch)
+- Details:
+  `let (receiver, _stream) = AudioReceiver::new(...)` drops `_stream` at the end
+  of the scope. Dropping `cpal::Stream` immediately stops live audio capture.
+- Suggested Fix:
+  Store `Option<cpal::Stream>` inside `AudioSource::Synthetic` (or app state) so
+  the stream stays alive for the lifetime of live capture.
+
+=================================================================
+2. MEDIUM SEVERITY / LOGIC, FFI & STATE BUGS
+=================================================================
+
+[M1] ConvolveFx rotation angle pins at 0 whenever ftheta < 0.0
+- File: crates/goom-core/src/visuals/convolve.rs
+- Symbol: ConvolveFx::apply (`self.theta = (self.ftheta as u32 % NB_THETA as u32) as usize`)
+- Details:
+  `self.ftheta` is incremented by `rotate_coef * (rotate_param * 6.3).sin()`,
+  which can go negative. In Rust, `f32 as u32` saturates negative values to `0`,
+  pinning `self.theta` at `0` instead of wrapping modulo `NB_THETA` (512).
+- Suggested Fix:
+  Use `(self.ftheta as i32).rem_euclid(NB_THETA as i32) as usize`.
+
+[M2] IfsFractal 1-frame buffer lag / blank first frame
+- File: crates/goom-core/src/visuals/ifs.rs
+- Symbol: IfsFractal::draw_fractal & IfsFractal::apply
+- Details:
+  `draw_fractal` writes newly computed points into `f.buffer2` and then calls
+  `std::mem::swap(&mut f.buffer1, &mut f.buffer2)`, putting the new points into
+  `buffer1` and the old points into `buffer2`. `apply` then reads `f.buffer2`,
+  rendering uninitialized `(0, 0)` points on frame 1 and lagging 1 frame behind
+  on all subsequent frames.
+- Suggested Fix:
+  Read `f.buffer1[i]` in `apply` (or swap before writing into `buffer2`).
+
+[M3] Spectrum overlay drawn to buf_dst instead of buf_out
+- File: crates/goom-core/src/engine.rs
+- Symbol: GoomEngine::render_spectrum_overlay / render_internal
+- Details:
+  `render_internal` runs `convolve.apply(buf_src -> buf_out)` at step 10, then
+  `render_spectrum_overlay()` at step 11 writes into `self.buf_dst`. Thus the
+  spectrum dots do not appear on `buf_out` for the current frame and instead enter
+  the next frame's feedback loop after `swap(buf_src, buf_dst)`.
+- Suggested Fix:
+  Draw onto `self.buf_out` (for a clean HUD overlay) or move before `convolve.apply`
+  onto `buf_src` (if meant to participate in convolve/zoom feedback).
+
+[M4] GlibcRandom::new(0) emits all zeros
+- File: crates/goom-core/src/types/random.rs
+- Symbol: GlibcRandom::new
+- Details:
+  GNU libc `srandom(0)` promotes `0` to `1`. Here `state[0] = 0`, causing
+  `(16807 * 0) % 2147483647 == 0` across all 31 entries, so `next()` returns `0`
+  forever.
+- Suggested Fix:
+  Add `let seed = if seed == 0 { 1 } else { seed };`.
+
+[M5] Starfield::fs_sound_event_occured zero-dimension panic / infinite loop risk
+- File: crates/goom-core/src/visuals/stars.rs
+- Symbol: Starfield::fs_sound_event_occured
+- Details:
+  If `width == 0` or `height == 0`, `grandom.irand(self.width as i32)` passes `0`
+  to `irand`. Additionally, in `FIREWORKS_FX`, the rejection-sampling `loop` for
+  `dx*dx + dy*dy >= (height/2)^2` has no iteration cap and could spin forever on
+  degenerate dimensions.
+- Suggested Fix:
+  Early-return if `self.width == 0 || self.height == 0` and cap loop iterations.
+
+[M6] AudioFilePlayer unpause/seek desyncs external audio playback process
+- File: crates/goom-desktop/src/audio_file.rs
+- Symbol: AudioFilePlayer::toggle_pause, AudioFilePlayer::seek_relative
+- Details:
+  `toggle_pause` kills `playback_proc` when pausing, but never restarts it when
+  unpausing. `seek_relative` updates `current_frame` without seeking/restarting
+  `playback_proc`.
+- Suggested Fix:
+  Restart `playback_proc` at the current timestamp (e.g. `ffplay -ss <secs>`)
+  on unpause and seek.
+
+[M7] JNI signed jint casts, ByteBuffer alignment & silent truncation
+- File: crates/goom-android/src/jni_api.rs
+- Symbol: nativeCreate, nativeResize, nativeRenderDirect
+- Details:
+  - Negative `width`, `height`, or `channels` wrap when cast `as usize`.
+  - `nativeRenderDirect` casts `audio_p as *const f32` assuming 4-byte alignment
+    (UB if Java ByteBuffer offset/base is unaligned).
+  - If `pix_cap < fb_bytes.len()`, the framebuffer copy silently truncates.
+- Suggested Fix:
+  Validate `> 0` before casting, use `ptr::read_unaligned` or copy via byte
+  chunks for audio, and check `pix_cap >= fb_bytes.len()`.
+
+[M8] FeedbackFilter::generate_water_fx_buffer is a dead/no-op computation
+- File: crates/goom-core/src/visuals/feedback.rs
+- Symbol: FeedbackFilter::generate_water_fx_buffer
+- Details:
+  Computes `decc`, `spdc`, and `accel` across `0..self.height` using `grandom`
+  but never writes the results to any buffer or field (only mutates RNG state).
+- Suggested Fix:
+  Document/rename if solely for RNG-state parity, or wire to a scanline buffer.
+
+[M9] Stale compile-failing test & FFI UB in integration tests
+- Files:
+  - crates/goom-core/tests/c_vs_rust_visuals.rs
+    16 compile errors: references removed/renamed `Star` fields (`max_age`,
+    `size`, `color`, `alive`), `Starfield::mode` / `set_mode` / `spawn_firework`,
+    `StarMode::*`, and `IfsFractal::update_and_render`.
+  - crates/goom-core/tests/c_vs_rust_lines.rs
+    `extern "C"` declares 3-arg `goom_lines_switch_to` / `goom_lines_draw` and
+    `std::mem::transmute`s them to 5-arg / 4-arg function pointers (UB hazard),
+    plus hardcoded struct byte offsets (`5144`, `36`, `52`).
+  - crates/goom-core/tests/c_vs_rust_integration.rs
+    Allocates `c_output` and calls `goom_set_screenbuffer` twice in a row in two
+    tests; does not assert any pixel parity threshold (only prints match %);
+    line 253 claims to check C cycle but only asserts `rust_engine.cycle`.
+  - crates/goom-core/tests/c_vs_rust_audio.rs
+    Hardcoded `PluginInfo` / `SoundInfo` byte offsets (`32`, `0..2092`) and omits
+    `goom_power` / `prov_max` in `assert_parity`.
+
+=================================================================
+3. LOW SEVERITY / PERFORMANCE, PRECISION & PORTABILITY
+=================================================================
+
+[L1] SpectrumAnalyzer::compute allocates a Vec on every frame
+- File: crates/goom-core/src/audio/spectrum.rs
+- Details: `Vec::with_capacity(self.output_buffer.len())` allocates per frame when
+  `fft` feature is enabled, contradicting zero-allocation goals. Also,
+  `SpectrumAnalyzer::new` underflows/produces NaN if `fft_size <= 1`.
+- Fix: Store reusable `raw_bins: Vec<f32>` in `SpectrumAnalyzer`; guard `fft_size >= 2`.
+
+[L2] WaterDistortion::apply recomputes column-constant cos() height times
+- File: crates/goom-core/src/visuals/water.rs
+- Details: `disp_y` depends only on `x`, not `y`, yet is computed inside the
+  nested `(y, x)` loop (`width * (height - 1)` redundant `cos()` calls). Also
+  `phase_x` and `phase_y` grow unboundedly (losing `f32` precision over hours).
+- Fix: Precompute `disp_y` per `x` once per frame; wrap phases mod `TAU`.
+
+[L3] ConvolveFx resize lag & negative iff2 cast
+- File: crates/goom-core/src/visuals/convolve.rs
+- Details: `compute_tables(height)` is called at the *end* of
+  `create_output_with_brightness`, so frame 0 after a resize uses stale tables.
+  Also `iff2 as u32` wraps if `iff2 < 0`.
+- Fix: Call `compute_tables(height)` before reading `h_cos`/`h_sin`; use `iff2.max(0) as u32`.
+
+[L4] SingleLine::new initializes power = 0.0 -> log10(0.0) on frame 0
+- File: crates/goom-core/src/visuals/lines.rs
+- Details: `draw_pcm` calls `lightencolor(self.color, self.power)` before
+  `update()` clamps `power >= 1.1`, producing `-inf`/`NaN` on frame 0 (black line).
+- Fix: Initialize `power: 1.1` in `SingleLine::new`.
+
+[L5] Engine vtmp == 9 plane skew copy-paste asymmetry
+- File: crates/goom-core/src/engine.rs
+- Details: Arm `8` sets `v_plane_effect = -h_plane_effect`; arm `9` sets
+  `h_plane_effect = -self.feedback.h_plane_effect` (using old `h_plane_effect`
+  instead of `-self.feedback.v_plane_effect`). Verify against C `goom_core.c`.
+
+[L6] IfsFractal endianness & asymmetric shift pruning
+- File: crates/goom-core/src/visuals/ifs.rs
+- Details: `to_ne_bytes()` / `from_ne_bytes()` breaks RGBA order on big-endian;
+  `((x - xo) >> 4) != 0` treats `0..15` and `-16..-1` asymmetrically.
+- Fix: Use `to_le_bytes()`/`from_le_bytes()` and `.abs() >= 16`.
+
+[L7] FeedbackFilter stripe end check & unused wave_effect
+- File: crates/goom-core/src/visuals/feedback.rs
+- Details: `make_zoom_buffer_stripe` checks `y_start >= height - 1` instead of
+  `max_end >= height`; `wave_effect` is written but never read.
+
+[L8] GoomSoundState cross-method NaN hazard & unchecked += 1
+- File: crates/goom-core/src/audio/sound_state.rs
+- Details: Calling `evaluate_c_pcm` after `evaluate_samples` decayed
+  `all_times_max < 1.0` causes division by `0` (`all_times_max as i32 == 0`);
+  `evaluate_c_pcm` uses unchecked `+= 1` on counters and doesn't reset `goom_power`.
+
+[L9] AudioProcessor channel > 2 / 0 handling & asymmetric i16/f32 scaling
+- File: crates/goom-core/src/audio/mod.rs
+- Details: Any `channels != 1` (including `0` or surround `> 2`) uses stride 2.
+  `process_f32` scales by `32767.0` while `process_i16` scales by `1.0 / 32768.0`.
+  In `goom-desktop/src/audio_capture.rs`, `setup_cpal_input` forwards raw device
+  channels while `main.rs` passes `channels = 2`.
+
+[L10] Platform & build portability issues
+- crates/goom-core/build.rs: Emits `cargo:rustc-link-lib=m` for all non-`wasm32`
+  targets (fails on Windows MSVC; should gate on `CARGO_CFG_TARGET_ENV != "msvc"`
+  or unix).
+- crates/goom-android/src/c_api.rs: Exposes `goom_android_get_buffer_ptr` without
+  a corresponding `goom_android_get_buffer_len`.
+- crates/goom-core/src/types/random.rs: `wasm32` uses 32-bit LCG instead of
+  `GlibcRandom`, diverging from native PRNG sequences.
+- crates/goom-core/src/types/framebuffer.rs: `width * height` unchecked for overflow.
+- crates/goom-core/examples/song_benchmark.rs & tests/c_vs_rust_song_benchmark.rs:
+  Hardcoded `/home/jenil-sheth/Documents/goom-rust/song.m4a` path and `.to_str().unwrap()`.
+
+=================================================================
+4. DEAD CODE / UNUSED ITEMS & TEST HYGIENE
+=================================================================
+
+- crates/goom-core/src/visuals/ifs.rs: `Fractal` fields `width`, `height`,
+  `max_pt` are never read (`dead_code` compiler warning).
+- crates/goom-core/src/visuals/lines.rs: `GoomLines` fields `_line_duration` and
+  `_line_mode_timer` are initialized and never used.
+- crates/goom-core/src/visuals/tentacle3d.rs: `DEFINITION_Z` constant is unused.
+- crates/goom-core/examples/inspect_frame.rs: Unused import `PathBuf` and 3
+  unused `extern "C"` FFI functions (`c_get_tentacle_grid_vertex`, `c_get_brut_s`,
+  `c_get_update_info`).
+- crates/goom-core/tests/c_vs_rust_filters.rs & c_vs_rust_benchmark.rs &
+  c_vs_rust_visuals.rs: Several tests compare C FFI against local inline closures
+  or tables rather than calling `goom_core` structs/methods.
+- crates/goom-core/tests/audio_tests.rs:220, full_visual_tests.rs:202,
+  visual_tests.rs:175: Hardcoded debug-build timing thresholds can flake in CI.

@@ -1,4 +1,12 @@
+//! Desktop visualizer application for `goom-core`.
+//!
+//! Creates a `winit` window backed by a `pixels` GPU surface texture and drives
+//! [`GoomEngine`] from either live/synthetic audio ([`audio_capture::AudioReceiver`])
+//! or decoded local audio files ([`audio_file::AudioFilePlayer`]).
+
+/// Live CPAL microphone capture and synthetic beat generator.
 mod audio_capture;
+/// Symphonia-based audio file decoder and external playback wrapper.
 mod audio_file;
 
 use audio_capture::AudioReceiver;
@@ -14,14 +22,21 @@ use winit::event_loop::{ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::WindowBuilder;
 
+/// Internal virtual framebuffer width rendered by [`GoomEngine`] (16:9).
 const VIRTUAL_WIDTH: u32 = 640;
+/// Internal virtual framebuffer height rendered by [`GoomEngine`] (16:9).
 const VIRTUAL_HEIGHT: u32 = 360;
 
+/// Active audio input source feeding PCM samples to the visualizer.
 enum AudioSource {
+    /// Live CPAL capture or pure-Rust synthetic 128 BPM beat generator.
     Synthetic(AudioReceiver),
+    /// Decoded audio file player with seek/pause/loop controls.
     File(AudioFilePlayer),
 }
 
+/// Opens a native file dialog (via `rfd`, falling back to `zenity` on Linux)
+/// to let the user pick an audio file.
 fn pick_audio_file() -> Option<PathBuf> {
     // Try RFD first
     if let Some(path) = rfd::FileDialog::new()
@@ -53,6 +68,7 @@ fn pick_audio_file() -> Option<PathBuf> {
     None
 }
 
+/// Formats a non-negative duration in seconds as `MM:SS` for the window title bar.
 fn format_time(seconds: f32) -> String {
     if seconds.is_nan() || seconds < 0.0 {
         return "00:00".to_string();
@@ -63,6 +79,8 @@ fn format_time(seconds: f32) -> String {
     format!("{:02}:{:02}", m, rem_s)
 }
 
+/// Application entry point: parses CLI flags, initializes the window, audio source,
+/// [`GoomEngine`], and `pixels` surface, then runs the `winit` render/event loop.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let force_demo = args.iter().any(|arg| arg == "--demo" || arg == "-d");

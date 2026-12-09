@@ -1,3 +1,11 @@
+//! Real-time FFT spectrum analyzer and 6-band musical frequency grouping.
+//!
+//! When compiled with the `fft` feature, applies a Hann window to the input samples,
+//! computes a forward real-to-complex FFT via `realfft`, normalizes bin magnitudes by
+//! `2.0 / fft_size`, averages bins into 6 musical frequency bands (Sub-Bass through Treble),
+//! and applies an asymmetric attack/release envelope (instant attack, exponential decay
+//! with factor `0.65`). When `fft` is disabled, returns empty/zeroed spectrum data.
+
 #[cfg(feature = "fft")]
 use realfft::{RealFftPlanner, RealToComplex};
 #[cfg(feature = "fft")]
@@ -11,32 +19,43 @@ pub const NUM_BANDS: usize = 6;
 /// Output spectrum containing raw magnitudes and grouped musical frequency bands.
 #[derive(Debug, Clone)]
 pub struct SpectrumData {
-    /// Normalized magnitudes for each FFT bin (0 to Nyquist frequency).
+    /// Normalized magnitudes for each FFT bin (`0` Hz to Nyquist `sample_rate / 2`).
     pub raw_bins: Vec<f32>,
-    /// Grouped musical bands: [Sub-Bass, Bass, Low-Mid, Mid, High-Mid, Treble]
+    /// Grouped musical bands: `[Sub-Bass, Bass, Low-Mid, Mid, High-Mid, Treble]`.
     pub bands: [f32; NUM_BANDS],
 }
 
-/// Real-time FFT spectrum analyzer with pre-allocated scratch buffers (zero heap allocation per frame).
+/// Real-time FFT spectrum analyzer with pre-allocated scratch buffers.
 pub struct SpectrumAnalyzer {
+    /// Planned real-to-complex forward FFT instance for `fft_size`.
     #[cfg(feature = "fft")]
     fft: Arc<dyn RealToComplex<f32>>,
+    /// Precomputed Hann window coefficients of length `fft_size`.
     #[cfg(feature = "fft")]
     window: Vec<f32>,
+    /// Pre-allocated time-domain input buffer (windowed & zero-padded to `fft_size`).
     #[cfg(feature = "fft")]
     input_buffer: Vec<f32>,
+    /// Pre-allocated complex frequency-domain output buffer (`fft_size / 2 + 1` bins).
     #[cfg(feature = "fft")]
     output_buffer: Vec<Complex32>,
+    /// Pre-allocated FFT scratch workspace required by `realfft`.
     #[cfg(feature = "fft")]
     scratch: Vec<Complex32>,
+    /// Per-band smoothed envelope state (instant attack, `0.65` exponential release).
     #[cfg(feature = "fft")]
     smoothed_bands: [f32; NUM_BANDS],
+    /// Audio sample rate in Hz (used to map FFT bin indices to frequencies).
     sample_rate: f32,
+    /// Number of time-domain samples per FFT frame (e.g. `512`).
     fft_size: usize,
 }
 
 impl SpectrumAnalyzer {
-    /// Create a new SpectrumAnalyzer for given FFT size (e.g. 512) and sample rate (e.g. 44100.0).
+    /// Create a new `SpectrumAnalyzer` for given FFT size (e.g. `512`) and sample rate (e.g. `44100.0`).
+    ///
+    /// Precomputes the Hann window `w[i] = 0.5 * (1 - cos(2*pi*i / (N - 1)))` and allocates
+    /// all FFT input/output/scratch buffers up front.
     pub fn new(fft_size: usize, sample_rate: f32) -> Self {
         #[cfg(feature = "fft")]
         {
@@ -74,18 +93,29 @@ impl SpectrumAnalyzer {
         }
     }
 
+    /// Return the configured FFT window size in samples.
     #[inline(always)]
     pub fn fft_size(&self) -> usize {
         self.fft_size
     }
 
+    /// Return the configured audio sample rate in Hz.
     #[inline(always)]
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
     }
 
     /// Computes FFT and returns the spectrum data.
-    /// Reuses internal buffers to guarantee zero per-frame allocation.
+    ///
+    /// Reuses internal FFT/scratch buffers; allocates `raw_bins` in the returned [`SpectrumData`].
+    ///
+    /// # Pipeline (`fft` feature enabled)
+    /// 1. Multiply up to `fft_size` input samples by the Hann window (zero-padding any remainder).
+    /// 2. Run `realfft` forward transform into `output_buffer`.
+    /// 3. Convert complex bins to normalized magnitudes `|X[k]| * (2.0 / fft_size)`.
+    /// 4. Bin-average into 6 musical frequency bands (`20..60`, `60..250`, `250..500`,
+    ///    `500..2000`, `2000..6000`, `6000..=20000` Hz).
+    /// 5. Apply fast-attack, exponential-decay (`0.65`) temporal smoothing per band.
     #[allow(unused_variables)]
     pub fn compute(&mut self, samples: &[f32]) -> SpectrumData {
         #[cfg(feature = "fft")]
@@ -157,6 +187,7 @@ impl SpectrumAnalyzer {
                 }
             }
 
+            // 5. Asymmetric envelope follower: instant rise on peaks, smooth exponential decay.
             const SMOOTHING: f32 = 0.65;
             for (smoothed, &instant) in self.smoothed_bands.iter_mut().zip(&instant_bands) {
                 if instant > *smoothed {

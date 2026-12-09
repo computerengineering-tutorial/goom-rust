@@ -1,3 +1,7 @@
+//! Comprehensive C-vs-Rust unit parity and benchmark suite (Units 1–17) covering
+//! interpolation tables, pixel blending, trig tables, PRNG, line drawing, filters,
+//! sound evaluation, 3D math, particle systems, state machines, and full engine throughput.
+
 use goom_core::{
     FrameBuffer, GoomEngine, GoomSoundState, Pixel,
 };
@@ -5,6 +9,7 @@ use std::f32::consts::PI;
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Draws a Bresenham/DDA line directly into a C `u32` pixel buffer.
     fn draw_line(
         data: *mut u32,
         x1: i32,
@@ -15,6 +20,7 @@ extern "C" {
         screenx: i32,
         screeny: i32,
     );
+    /// Applies C Goom's 4-tap bilinear zoom filter from `src` into `dest`.
     fn zoom_filter_c(
         sizeX: i32,
         sizeY: i32,
@@ -25,19 +31,27 @@ extern "C" {
         buffratio: i32,
         precalCoef: *const [u32; 16],
     );
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Evaluates one 512-sample stereo `i16` PCM frame into C `SoundInfo`.
     fn evaluate_sound(data: *const [[i16; 512]; 2], info: *mut std::ffi::c_void);
+    /// Frees a C Goom `PluginInfo` instance.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
+    /// Allocates and seeds a C `GoomRandom` PRNG state.
     fn goom_random_init(i: i32) -> *mut std::ffi::c_void;
+    /// Frees a C `GoomRandom` PRNG state.
     fn goom_random_free(grandom: *mut std::ffi::c_void);
 
+    /// C Goom 2k4 256-entry sine lookup table.
     static sin256: [f32; 256];
+    /// C Goom 2k4 256-entry cosine lookup table (with `cos256[0] == 0.0` quirk).
     static cos256: [f32; 256];
 }
 
 // ============================================================================
 // UNIT 1: PRECAL_COEF 16x16 BILINEAR INTERPOLATION COEFFICIENTS TABLE
 // ============================================================================
+/// Verifies the 16x16 packed bilinear interpolation coefficient table anchors and non-zero invariant.
 #[test]
 fn test_unit1_precal_coef_identical() {
     println!("\n=== UNIT 1: PRECAL_COEF 16x16 TABLE ===");
@@ -83,6 +97,7 @@ fn test_unit1_precal_coef_identical() {
 // ============================================================================
 // UNIT 2: PIXEL REPRESENTATION & SATURATING ADDITIVE BLENDING (DRAWMETHOD_PLUS)
 // ============================================================================
+/// Verifies `Pixel::blend_add` saturating addition and RGB color constants against C `DRAWMETHOD_PLUS`.
 #[test]
 fn test_unit2_pixel_layout_and_additive_blending_identical() {
     println!("\n=== UNIT 2: PIXEL LAYOUT & SATURATING ADDITIVE BLENDING ===");
@@ -136,6 +151,7 @@ fn test_unit2_pixel_layout_and_additive_blending_identical() {
 // ============================================================================
 // UNIT 3: TRIGONOMETRIC & MATHEMATICAL TABLES (sin256, cos256, sintable)
 // ============================================================================
+/// Verifies C `sin256`/`cos256` lookup tables, `sintable[0x10000]` generation, and `ShiftRight` sign-preserving behavior.
 #[test]
 fn test_unit3_trigonometry_and_math_tables_identical() {
     println!("\n=== UNIT 3: TRIGONOMETRY & MATH TABLES (sin256, cos256, sintable[0x10000]) ===");
@@ -193,6 +209,7 @@ fn test_unit3_trigonometry_and_math_tables_identical() {
 // ============================================================================
 // UNIT 4: PRNG (GOOMRANDOM SPECIFICATION & WRAP-AROUND)
 // ============================================================================
+/// Verifies C `GoomRandom` initialization, 65536-entry table layout, and `u16` index wrap-around.
 #[test]
 fn test_unit4_prng_goom_random_identical() {
     println!("\n=== UNIT 4: PRNG (GOOMRANDOM SPECIFICATION & WRAP-AROUND) ===");
@@ -231,6 +248,7 @@ fn test_unit4_prng_goom_random_identical() {
 // ============================================================================
 // UNIT 5: DRAWMETHODS (draw_line DDA ON ALL ANGLES & CLIPPING)
 // ============================================================================
+/// Verifies bit-for-bit parity between C `draw_line` and `goom_core::draw::draw_line` across all angles and bounds clipping.
 #[test]
 fn test_unit5_drawmethods_draw_line_identical() {
     println!("\n=== UNIT 5: DRAWMETHODS (draw_line EXACT DDA ON ALL ANGLES) ===");
@@ -299,6 +317,7 @@ fn test_unit5_drawmethods_draw_line_identical() {
 // ============================================================================
 // UNIT 6: POINT_FILTER ORBITING HARMONIC CROSS STARS
 // ============================================================================
+/// Verifies the 5-pixel cross-star geometry (white center with 4 colored arms) on a `FrameBuffer`.
 #[test]
 fn test_unit6_point_filter_cross_stars_identical() {
     println!("\n=== UNIT 6: POINT_FILTER ORBITING HARMONIC CROSS STARS ===");
@@ -333,6 +352,7 @@ fn test_unit6_point_filter_cross_stars_identical() {
 // ============================================================================
 // UNIT 7: BILINEAR FEEDBACK ZOOM (c_zoom & zoom_filter_c)
 // ============================================================================
+/// Verifies bit-for-bit pixel parity between C `zoom_filter_c` and the Rust bilinear zoom reference implementation.
 #[test]
 fn test_unit7_c_zoom_bilinear_interpolation_identical() {
     println!("\n=== UNIT 7: BILINEAR FEEDBACK ZOOM (c_zoom & zoom_filter_c) ===");
@@ -487,6 +507,7 @@ fn test_unit7_c_zoom_bilinear_interpolation_identical() {
 // ============================================================================
 // UNIT 8: SOUND TESTER EXACT IDENTICAL BEHAVIOR OVER 100 CYCLES
 // ============================================================================
+/// Verifies bit-for-bit `GoomSoundState` parity against C `evaluate_sound` over 100 sinusoidal cycles.
 #[test]
 fn test_unit8_sound_tester_identical() {
     println!("\n=== UNIT 8: SOUND TESTER BIT-FOR-BIT IDENTICAL OVER 100 CYCLES ===");
@@ -547,6 +568,7 @@ fn test_unit8_sound_tester_identical() {
 // ============================================================================
 // UNIT 9: OSCILLOSCOPE WAVEFORMS (lines.c SPECIFICATION & MATH)
 // ============================================================================
+/// Verifies `lines.c` `lighten` formula, 7 palette color entries, and 40-frame exponential smoothing math.
 #[test]
 fn test_unit9_oscilloscope_lines_specification_identical() {
     println!("\n=== UNIT 9: OSCILLOSCOPE WAVEFORMS (lines.c SPECIFICATION & MATH) ===");
@@ -600,6 +622,7 @@ fn test_unit9_oscilloscope_lines_specification_identical() {
 // ============================================================================
 // UNIT 10: 3D SURFACES & 3D TENTACLES (v3d.c, surf3d.c, tentacle3d.c)
 // ============================================================================
+/// Verifies 3D perspective projection (`z > 2.0`), heightfield ripple propagation, and `evolutecolor` channel stepping.
 #[test]
 fn test_unit10_3d_surfaces_and_tentacles_identical() {
     println!("\n=== UNIT 10: 3D SURFACES & 3D TENTACLES (v3d.c, surf3d.c, tentacle3d.c) ===");
@@ -651,6 +674,7 @@ fn test_unit10_3d_surfaces_and_tentacles_identical() {
 // ============================================================================
 // UNIT 11: FLYING STARS PARTICLE SYSTEM (flying_stars_fx.c)
 // ============================================================================
+/// Verifies `flying_stars_fx.c` 15-entry `colval` fade table and Euler gravity integration.
 #[test]
 fn test_unit11_flying_stars_particle_system_identical() {
     println!("\n=== UNIT 11: FLYING STARS PARTICLE SYSTEM (flying_stars_fx.c) ===");
@@ -692,6 +716,7 @@ fn test_unit11_flying_stars_particle_system_identical() {
 // ============================================================================
 // UNIT 12: CONVOLVE & WATER MOTIF FX (convolve_fx.c)
 // ============================================================================
+/// Verifies `convolve_fx.c` sinusoidal displacement tables (`h_cos`, `h_sin`) and `ifftab` attenuation curve.
 #[test]
 fn test_unit12_convolve_water_motif_identical() {
     println!("\n=== UNIT 12: CONVOLVE & WATER MOTIF FX (convolve_fx.c) ===");
@@ -726,6 +751,7 @@ fn test_unit12_convolve_water_motif_identical() {
 // ============================================================================
 // UNIT 13: GOOM 8-STATE MACHINE SPECIFICATION (plugin_info.c)
 // ============================================================================
+/// Verifies `GOOM_STATES` defines 8 contiguous, non-overlapping state ranges covering `[0..510]`.
 #[test]
 fn test_unit13_goom_state_machine_specification_identical() {
     println!("\n=== UNIT 13: GOOM 8-STATE MACHINE SPECIFICATION ===");
@@ -758,6 +784,7 @@ fn test_unit13_goom_state_machine_specification_identical() {
 // ============================================================================
 // UNIT 14: FULL ENGINE PERFORMANCE & MULTI-FRAME RENDER PIPELINE
 // ============================================================================
+/// Benchmarks 120 frames of `GoomEngine::render_frame_f32` at 640x360 and checks active visual output.
 #[test]
 fn test_unit14_full_engine_benchmark_and_integrity() {
     println!("\n=== UNIT 14: FULL ENGINE BENCHMARK ON 640x360 ===");
@@ -796,6 +823,7 @@ fn test_unit14_full_engine_benchmark_and_integrity() {
 // ============================================================================
 // UNIT 15: NON-LINEAR VECTOR FIELD ZOOM MORPHING (zoomVector in filters.c)
 // ============================================================================
+/// Verifies `FeedbackFilter::zoom_vector` matches C `zoomVector` across 6 modes with hypercos and plane effects enabled.
 #[test]
 fn test_unit15_zoom_vector_modes_identical() {
     println!("\n=== UNIT 15: NON-LINEAR VECTOR FIELD (zoomVector) ===");
@@ -896,6 +924,7 @@ fn test_unit15_zoom_vector_modes_identical() {
 // ============================================================================
 // UNIT 16: OSCILLOSCOPE LINES PARITY & COMPLEMENTARY PALETTES (lines.c)
 // ============================================================================
+/// Verifies `lighten`, `lightencolor`, `get_c_color` complementary palettes, and `SingleLine::draw_pcm` output.
 #[test]
 fn test_unit16_oscilloscope_lines_complete_parity() {
     println!("\n=== UNIT 16: OSCILLOSCOPE LINES & COMPLEMENTARY PALETTES ===");
@@ -956,6 +985,7 @@ fn test_unit16_oscilloscope_lines_complete_parity() {
 // ============================================================================
 // UNIT 17: FULL DUAL-CHANNEL 16-BIT PCM PARITY & ENGINE SYNCHRONIZATION
 // ============================================================================
+/// Streams 100 dual-channel `i16` PCM frames with periodic kick transients through `GoomEngine::render_frame_c_pcm` and verifies beat detection and cycle tracking.
 #[test]
 fn test_unit17_c_pcm_dual_channel_pipeline_parity() {
     println!("\n=== UNIT 17: DUAL-CHANNEL 16-BIT PCM PIPELINE PARITY ===");

@@ -16,11 +16,16 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+// FFI bindings to the reference C `libgoom2k4.a` library for benchmarking and parity checks.
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Initializes a C `PluginInfo` instance at resolution `resx` x `resy`.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C `PluginInfo` instance created by [`goom_init`].
     fn goom_close(goomInfo: *mut std::ffi::c_void);
+    /// Sets the caller-owned output pixel buffer for `goomInfo`.
     fn goom_set_screenbuffer(goomInfo: *mut std::ffi::c_void, buffer: *mut std::ffi::c_void) -> i32;
+    /// Renders one C Goom frame from a 512-sample stereo `i16` block and returns the active pixel buffer pointer.
     fn goom_update(
         goomInfo: *mut std::ffi::c_void,
         data: *const [[i16; 512]; 2],
@@ -29,10 +34,14 @@ extern "C" {
         songTitle: *mut std::os::raw::c_char,
         message: *mut std::os::raw::c_char,
     ) -> *mut u32;
+    /// Seeds the C Goom internal `grandom` table/state.
     fn c_set_random_seed(goomInfo: *mut std::ffi::c_void, seed: u32);
+    /// Seeds `libc`'s `srand` for deterministic C initialization.
     fn c_set_libc_seed(seed: u32);
 }
 
+/// Loads an audio file into interleaved stereo `i16` PCM frames, trying `symphonia`
+/// first and falling back to `ffmpeg` subprocess decoding if needed.
 fn load_song_pcm(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     if let Ok(samples) = load_via_symphonia(path) {
         if !samples.is_empty() {
@@ -42,6 +51,7 @@ fn load_song_pcm(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error
     load_via_ffmpeg(path)
 }
 
+/// Decodes an audio file in-process using `symphonia` into interleaved stereo `i16` PCM frames.
 fn load_via_symphonia(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let file = std::fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -93,6 +103,7 @@ fn load_via_symphonia(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::
     Ok(pcm)
 }
 
+/// Decodes an audio file to 44.1 kHz stereo `s16le` PCM by invoking `ffmpeg` and reading stdout.
 fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let output = std::process::Command::new("ffmpeg")
         .args([
@@ -124,6 +135,9 @@ fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Err
     Ok(pcm)
 }
 
+/// CLI entry point: parses optional song path and `--frames N`, decodes the audio,
+/// runs C `goom2k4` and Rust [`GoomEngine`] over each 512-sample frame, and prints
+/// pixel parity and render-speed metrics.
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut custom_path: Option<PathBuf> = None;

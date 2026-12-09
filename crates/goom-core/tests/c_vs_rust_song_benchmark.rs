@@ -17,9 +17,13 @@ use symphonia::core::probe::Hint;
 
 #[link(name = "goom2k4", kind = "static")]
 extern "C" {
+    /// Initializes a C Goom `PluginInfo` instance for the given resolution.
     fn goom_init(resx: u32, resy: u32) -> *mut std::ffi::c_void;
+    /// Frees a C Goom `PluginInfo` instance.
     fn goom_close(goomInfo: *mut std::ffi::c_void);
+    /// Binds an external pixel buffer as the C Goom screen output target.
     fn goom_set_screenbuffer(goomInfo: *mut std::ffi::c_void, buffer: *mut std::ffi::c_void) -> i32;
+    /// Advances the C Goom engine by one frame using 512 stereo `i16` samples and returns the rendered pixel buffer.
     fn goom_update(
         goomInfo: *mut std::ffi::c_void,
         data: *const [[i16; 512]; 2],
@@ -28,7 +32,9 @@ extern "C" {
         songTitle: *mut std::os::raw::c_char,
         message: *mut std::os::raw::c_char,
     ) -> *mut u32;
+    /// Seeds the C Goom internal `GoomRandom` PRNG for deterministic comparison.
     fn c_set_random_seed(goomInfo: *mut std::ffi::c_void, seed: u32);
+    /// Seeds the C standard library `srand` PRNG for deterministic comparison.
     fn c_set_libc_seed(seed: u32);
 }
 
@@ -42,6 +48,7 @@ fn load_song_pcm(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error
     load_via_ffmpeg(path)
 }
 
+/// Decodes an audio file into interleaved stereo `i16` samples using `symphonia`.
 fn load_via_symphonia(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let file = std::fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -93,6 +100,7 @@ fn load_via_symphonia(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::
     Ok(pcm)
 }
 
+/// Decodes an audio file into 44.1 kHz stereo `i16` PCM samples by spawning `ffmpeg`.
 fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Error>> {
     let output = std::process::Command::new("ffmpeg")
         .args([
@@ -124,6 +132,7 @@ fn load_via_ffmpeg(path: &Path) -> Result<Vec<[i16; 2]>, Box<dyn std::error::Err
     Ok(pcm)
 }
 
+/// Searches candidate workspace paths for `song.m4a` and returns the first existing path.
 fn find_song_file() -> PathBuf {
     let candidates = [
         PathBuf::from("song.m4a"),
@@ -138,6 +147,7 @@ fn find_song_file() -> PathBuf {
     candidates[0].clone()
 }
 
+/// Streams `song.m4a` through C Goom 2k4 and Rust `GoomEngine`, reporting exact/perceptual pixel parity and FPS speedup.
 #[test]
 fn test_benchmark_song_m4a_pixel_by_pixel() {
     println!("\n========================================================================================");
